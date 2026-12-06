@@ -128,8 +128,8 @@ func Compact(tweets []model.Tweet) []any {
 	out := make([]any, 0, len(tweets))
 	for _, tweet := range tweets {
 		text := oneLine(tweet.Text)
-		if len(text) > 140 {
-			text = text[:137] + "..."
+		if runes := []rune(text); len(runes) > 140 {
+			text = string(runes[:137]) + "..."
 		}
 		out = append(out, map[string]any{
 			"id": tweet.ID, "author": "@" + tweet.Author.ScreenName, "text": text,

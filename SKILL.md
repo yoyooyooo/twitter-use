@@ -61,6 +61,10 @@ Stdout that is not a terminal is JSON. On a terminal, add `--json`. Do not parse
 
 `search -t` is `Top`, `Latest`, `Photos`, or `Videos`. It also takes `--from`, `--to`, `--lang`, `--has`, `--exclude`, `--min-likes`, and `--min-retweets`.
 
+## MCP
+
+`twitter mcp` serves the same read and reversible-write surface over stdio JSON-RPC (`bookmark_folders` maps to `bookmarks folders`, and `twitter://skill` serves this guide). Diagnostic logs stay on stderr. Every tool accepts an optional `as` override and obeys the same primary-versus-pool rules.
+
 ## Do not
 
 There is no command to post, reply, quote, or delete. Do not print `auth_token`, `ct0`, or the raw account file. Do not call the pool with extra requests to prove that it switches. Do not add a time slice to get past a short search page; that did not return more unique posts.
