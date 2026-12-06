@@ -50,6 +50,14 @@ func newRoot() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			a.out = cmd.OutOrStdout()
+			a.err = cmd.ErrOrStderr()
+			if cmd.Name() == "mcp" {
+				if a.json || a.yaml {
+					return errs.Input("`twitter mcp` speaks JSON-RPC on stdout; omit --json and --yaml")
+				}
+				return nil
+			}
 			if _, err := output.Mode(a.json, a.yaml); err != nil {
 				return err
 			}
@@ -65,6 +73,7 @@ func newRoot() *cobra.Command {
 	addRead(root, a)
 	addWrite(root, a)
 	addSkill(root)
+	addMCP(root, a)
 	root.SetOut(os.Stdout)
 	root.SetErr(os.Stderr)
 	return root

@@ -64,6 +64,32 @@ func TestSwitchesAccountOn429AndRetriesSameRequest(t *testing.T) {
 	}
 }
 
+func TestSwitchesAccountOnSuspendedGraphQLError(t *testing.T) {
+	list, err := accounts.ParseAccounts("alpha ct0a\nbeta ct0b\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := accounts.New(list, filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &scripted{calls: []script{
+		{status: 200, body: `{"errors":[{"code":37,"message":"InvalidArgument: ProductDisabled: Closed gate stopped execution of the pipeline (TopTabSrpDenySuspendedUsers)"}]}`},
+		{status: 200, body: `{"data":{"ok":true}}`},
+	}}
+	api, err := New(Credentials{AuthToken: "alpha", CT0: "ct0a"}, pool, Rate{MaxRetries: 0}, WithHTTP(transport), WithoutTransaction(), WithSleep(func(time.Duration) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := api.api("https://x.com/i/api/graphql/abc/SearchTimeline", http.MethodGet, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data["data"] == nil || api.current == nil || api.current.Label != list[1].Label {
+		t.Fatalf("did not switch away from suspended account: %#v", api.current)
+	}
+}
+
 func TestTweetDetailFollowsShowMoreThreads(t *testing.T) {
 	first := timelineBody("focal", "ShowMoreThreads", "more")
 	reply := timelineBody("reply", "", "")

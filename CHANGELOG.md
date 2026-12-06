@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.5
+
+`twitter mcp` serves the Model Context Protocol over stdio (newline-delimited and `Content-Length` JSON-RPC 2.0), exposing the public-read and reversible-write tools plus the `twitter://skill` resource while keeping diagnostic logs on stderr.
+
 ## 0.1.4
 
 `twitter skill` prints the agent guide for this binary. `SKILL.md` tells an agent to run that command, and carries the same guide when the installed binary is older.
