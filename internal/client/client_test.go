@@ -64,12 +64,13 @@ func TestSwitchesAccountOn429AndRetriesSameRequest(t *testing.T) {
 	}
 }
 
-func TestSwitchesAccountOnSuspendedGraphQLError(t *testing.T) {
+func TestSearchGateCoolsOnlySearchOperationWhileKeepingOtherReadsUsable(t *testing.T) {
 	list, err := accounts.ParseAccounts("alpha ct0a\nbeta ct0b\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := accounts.New(list, filepath.Join(t.TempDir(), "state.json"))
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	pool, err := accounts.New(list, statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +88,58 @@ func TestSwitchesAccountOnSuspendedGraphQLError(t *testing.T) {
 	}
 	if data["data"] == nil || api.current == nil || api.current.Label != list[1].Label {
 		t.Fatalf("did not switch away from suspended account: %#v", api.current)
+	}
+
+	freshPool, err := accounts.New(list, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchPick, err := freshPool.Acquire("SearchTimeline")
+	if err != nil || searchPick == nil || searchPick.Label != list[1].Label {
+		t.Fatalf("SearchTimeline picked gated account: %#v (%v)", searchPick, err)
+	}
+	otherPool, err := accounts.New(list, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Touch beta on TweetDetail first so LRU prefers alpha if alpha is still usable.
+	if err := otherPool.Cool(list[1], "TweetDetail", float64(time.Now().Add(time.Minute).Unix())); err != nil {
+		t.Fatal(err)
+	}
+	tweetPick, err := otherPool.Acquire("TweetDetail")
+	if err != nil || tweetPick == nil || tweetPick.Label != list[0].Label {
+		t.Fatalf("expected gated search account to remain usable for TweetDetail, got %#v (%v)", tweetPick, err)
+	}
+}
+
+func TestGlobalSuspensionErrorBlocksAccountAcrossOperations(t *testing.T) {
+	list, err := accounts.ParseAccounts("alpha ct0a\nbeta ct0b\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	pool, err := accounts.New(list, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &scripted{calls: []script{
+		{status: 200, body: `{"errors":[{"code":64,"message":"Your account is suspended and is not permitted to access this feature."}]}`},
+		{status: 200, body: `{"data":{"ok":true}}`},
+	}}
+	api, err := New(Credentials{AuthToken: "alpha", CT0: "ct0a"}, pool, Rate{MaxRetries: 0}, WithHTTP(transport), WithoutTransaction(), WithSleep(func(time.Duration) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.api("https://x.com/i/api/graphql/abc/TweetDetail", http.MethodGet, nil); err != nil {
+		t.Fatal(err)
+	}
+	otherPool, err := accounts.New(list, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick, err := otherPool.Acquire("UserTweets")
+	if err != nil || pick == nil || pick.Label != list[1].Label {
+		t.Fatalf("expected globally suspended account alpha to stay blocked on UserTweets, got %#v", pick)
 	}
 }
 

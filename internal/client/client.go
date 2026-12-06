@@ -256,7 +256,10 @@ func (c *Client) api(rawURL, method string, body map[string]any) (result map[str
 				attempt++
 				continue
 			}
-			if isAccountBlockedError(code, message) && c.switchAccount(operation, "account blocked", accounts.AuthBlockUntil(c.now()), true, &switches, maxSwitches) {
+			if isOperationGateError(message) && c.switchAccount(operation, "operation gate", accounts.GateCooldownUntil(c.now()), false, &switches, maxSwitches) {
+				continue
+			}
+			if isAccountAuthBlockedError(code, message) && c.switchAccount(operation, "account blocked", accounts.AuthBlockUntil(c.now()), true, &switches, maxSwitches) {
 				continue
 			}
 			if code == 348 || code == 349 {
@@ -268,11 +271,16 @@ func (c *Client) api(rawURL, method string, body map[string]any) (result map[str
 	}
 }
 
-func isAccountBlockedError(code int, message string) bool {
+func isOperationGateError(message string) bool {
+	return strings.Contains(message, "DenySuspendedUsers") ||
+		strings.Contains(message, "ProductDisabled: Closed gate stopped execution of the pipeline")
+}
+
+func isAccountAuthBlockedError(code int, message string) bool {
 	if code == 64 || code == 326 {
 		return true
 	}
-	return strings.Contains(message, "DenySuspendedUsers") || strings.Contains(strings.ToLower(message), "account is suspended")
+	return strings.Contains(strings.ToLower(message), "account is suspended")
 }
 
 func (c *Client) switchAccount(operation, kind string, until float64, block bool, switches *int, maxSwitches int) bool {
