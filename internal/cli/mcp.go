@@ -22,7 +22,7 @@ import (
 )
 
 // Version is reported in MCP serverInfo.
-const Version = "0.1.5"
+const Version = "0.1.6"
 
 const mcpInstructions = "Read and act on X (Twitter) with public reads separated from the primary identity. " +
 	"Public reads (search, tweet, article, and user/posts/followers/following/likes when screen_name is set) rotate pooled accounts automatically; do not switch accounts manually. " +

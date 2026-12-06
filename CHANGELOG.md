@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.6
+
+Per-operation GraphQL pipeline gates (`DenySuspendedUsers` / `ProductDisabled`) now cool a pooled sub-account for 24 hours on that single operation (`SearchTimeline`) instead of setting `auth_blocked_until`, keeping read-only sub-accounts active in rotation for `user`, `posts`, `tweet`, `followers`, `following`, and `likes`.
+
 ## 0.1.5
 
 `twitter mcp` serves the Model Context Protocol over stdio (newline-delimited and `Content-Length` JSON-RPC 2.0), exposing the public-read and reversible-write tools plus the `twitter://skill` resource while keeping diagnostic logs on stderr.

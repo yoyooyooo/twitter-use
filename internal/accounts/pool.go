@@ -24,6 +24,7 @@ const (
 
 	defaultCooldown = 15 * time.Minute
 	authBlock       = time.Hour
+	gateBlock       = 24 * time.Hour
 )
 
 // Account is one auth_token/ct0 pair. Label is safe to log.
@@ -548,6 +549,16 @@ func AuthBlockUntil(now time.Time) float64 {
 		now = time.Now()
 	}
 	return float64(now.Add(authBlock).Unix())
+}
+
+// GateCooldownUntil is how long a per-operation gate (such as search-only
+// DenySuspendedUsers) keeps a read-only sub-account off that single operation
+// while leaving it active for other public reads.
+func GateCooldownUntil(now time.Time) float64 {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return float64(now.Add(gateBlock).Unix())
 }
 
 func expand(path string) string {
