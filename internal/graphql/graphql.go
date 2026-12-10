@@ -7,17 +7,25 @@ import (
 	"net/url"
 	"regexp"
 	"sync"
+	"time"
 
 	"github.com/yoyooyooo/twitter-use/internal/errs"
 )
 
 const openAPIURL = "https://raw.githubusercontent.com/fa0311/twitter-openapi/refs/heads/main/src/config/placeholder.json"
 
+const (
+	scanSuccessTTL  = 30 * time.Minute
+	scanFailureWait = 1 * time.Minute
+	maxScanBundles  = 16
+)
+
 // FallbackQueryIDs are the last known query IDs. A 404 retries a live lookup.
 var FallbackQueryIDs = map[string]string{
 	"HomeTimeline": "0toR0MxC06yY3Fc57GXBpA", "HomeLatestTimeline": "KQPfcqQJJqF6M0D77p3JKw",
 	"UserByScreenName": "1VOOyvKkiI3FMmkeDNxM9A", "UserTweets": "q6xj5bs0hapm9309hexA_g",
-	"UserTweetsAndReplies": "bnsYxFljT6y98rFwiGr3fw",
+	"UserRepliesTimeline":  "wx8Axy-IrFCQnwCuW2NuRA",
+	"UserTweetsAndReplies": "aQXjvQsOTuExO1EsFvyIaQ",
 	"TweetDetail":          "xd_EMdYvB9hfZsZ6Idri0w", "Likes": "mzOgReEsktOIIXzWkqf0ig",
 	"SearchTimeline": "VhUd6vHVmLBcw0uX-6jMLA", "Bookmarks": "2neUNDqrrFzbLui8yallcQ",
 	"ListLatestTweetsTimeline": "RlZzktZY_9wJynoepm8ZsA", "Followers": "IOh4aS6UdGWGJUYTqliQ7Q",
@@ -29,7 +37,8 @@ var FallbackQueryIDs = map[string]string{
 	"BookmarkFoldersSlice": "i78YDd0Tza-dV4SYs58kRg", "BookmarkFolderTimeline": "hNY7X2xE2N7HVF6Qb_mu6w",
 }
 
-// Features is the flag set sent with timeline requests. Live HTML may update existing keys.
+// Features is the flag set sent with timeline requests. Live HTML may update existing keys;
+// callers must read through FeatureCopy so reads stay synchronized under mu.
 var Features = map[string]bool{
 	"responsive_web_graphql_exclude_directive_enabled": true, "verified_phone_label_enabled": false,
 	"creator_subscriptions_tweet_preview_api_enabled": true, "responsive_web_graphql_timeline_navigation_enabled": true,
@@ -44,12 +53,16 @@ var Features = map[string]bool{
 }
 
 var (
-	mu       sync.Mutex
-	cached   = map[string]string{}
-	scanned  bool
-	scriptRE = regexp.MustCompile(`(?:src|href)=["'](https://abs\.twimg\.com/responsive-web/client-web[^"']+\.js)["']`)
-	opRE     = regexp.MustCompile(`queryId:\s*"([A-Za-z0-9_-]+)"[^}]{0,200}operationName:\s*"([^"]+)"`)
-	flagRE   = regexp.MustCompile(`"([a-z][a-z0-9_]+)":\s*\{\s*"value"\s*:\s*(true|false)`)
+	mu         sync.Mutex
+	cached     = map[string]string{}
+	scannedIDs = map[string]string{}
+	dead       = map[string]map[string]bool{}
+	scanUntil  time.Time
+	nowFunc    = time.Now
+	scanPages  = []string{"https://x.com/explore", "https://pro.x.com/"}
+	scriptRE   = regexp.MustCompile(`(?:src|href)=["'](https://abs\.twimg\.com/(?:responsive-web|gryphon-client)/client-web[^"']+\.js)["']`)
+	opRE       = regexp.MustCompile(`queryId:\s*"([A-Za-z0-9_-]+)"[^}]{0,200}operationName:\s*"([^"]+)"`)
+	flagRE     = regexp.MustCompile(`"([a-z][a-z0-9_]+)":\s*\{\s*"value"\s*:\s*(true|false)`)
 )
 
 // FetchFunc downloads a URL body.
@@ -84,31 +97,68 @@ func Resolve(operation string, preferFallback bool, fetch FetchFunc) (string, er
 		return id, nil
 	}
 	if preferFallback {
-		if id := FallbackQueryIDs[operation]; id != "" {
+		if id := FallbackQueryIDs[operation]; id != "" && !isDead(operation, id) {
 			cached[operation] = id
 			return id, nil
 		}
 	}
 	if fetch != nil {
-		if id := fromGitHub(fetch, operation); id != "" {
+		if id := fromGitHub(fetch, operation); id != "" && !isDead(operation, id) {
 			cached[operation] = id
 			return id, nil
 		}
-		scan(fetch)
+		if id := scannedIDs[operation]; id != "" && !isDead(operation, id) {
+			cached[operation] = id
+			return id, nil
+		}
+		scan(fetch, operation)
+		if id := scannedIDs[operation]; id != "" && !isDead(operation, id) {
+			cached[operation] = id
+			return id, nil
+		}
 		if id := cached[operation]; id != "" {
 			return id, nil
 		}
 	}
-	if id := FallbackQueryIDs[operation]; id != "" {
+	if id := FallbackQueryIDs[operation]; id != "" && !isDead(operation, id) {
 		cached[operation] = id
 		return id, nil
 	}
 	return "", errs.QueryID(`Cannot resolve queryId for "` + operation + `"`)
 }
 
+func isDead(operation, id string) bool {
+	if id == "" {
+		return false
+	}
+	return dead[operation][id]
+}
+
+func markDead(operation, id string) {
+	if id == "" {
+		return
+	}
+	set := dead[operation]
+	if set == nil {
+		set = map[string]bool{}
+		dead[operation] = set
+	}
+	set[id] = true
+}
+
 // Invalidate drops one cached query ID so the next call does a live lookup.
 func Invalidate(operation string) {
 	mu.Lock()
+	old := cached[operation]
+	if old == "" {
+		old = FallbackQueryIDs[operation]
+	}
+	if old != "" {
+		markDead(operation, old)
+		if scannedIDs[operation] == old {
+			scanUntil = time.Time{}
+		}
+	}
 	delete(cached, operation)
 	mu.Unlock()
 }
@@ -156,27 +206,59 @@ func fromGitHub(fetch FetchFunc, operation string) string {
 	return id
 }
 
-func scan(fetch FetchFunc) {
-	if scanned {
+func scan(fetch FetchFunc, targetOp string) {
+	now := nowFunc()
+	if !scanUntil.IsZero() && now.Before(scanUntil) {
 		return
 	}
-	scanned = true
-	page, err := fetch("https://x.com")
-	if err != nil {
-		log.Printf("Failed to scan JS bundles: %s", err)
-		return
-	}
-	scripts := scriptRE.FindAllStringSubmatch(page, -1)
-	for _, script := range scripts {
-		bundle, err := fetch(script[1])
+	seenScripts := map[string]bool{}
+	totalBundles := 0
+	usable := 0
+	for _, pageURL := range scanPages {
+		if totalBundles >= maxScanBundles {
+			break
+		}
+		page, err := fetch(pageURL)
 		if err != nil {
 			continue
 		}
-		for _, match := range opRE.FindAllStringSubmatch(bundle, -1) {
-			if _, ok := cached[match[2]]; !ok {
-				cached[match[2]] = match[1]
+		scripts := scriptRE.FindAllStringSubmatch(page, -1)
+		for _, script := range scripts {
+			if totalBundles >= maxScanBundles {
+				break
+			}
+			bundleURL := script[1]
+			if seenScripts[bundleURL] {
+				continue
+			}
+			seenScripts[bundleURL] = true
+			totalBundles++
+			bundle, err := fetch(bundleURL)
+			if err != nil {
+				continue
+			}
+			for _, match := range opRE.FindAllStringSubmatch(bundle, -1) {
+				qid, op := match[1], match[2]
+				if qid == "" {
+					continue
+				}
+				scannedIDs[op] = qid
+				if !isDead(op, qid) {
+					usable++
+					if _, ok := cached[op]; !ok {
+						cached[op] = qid
+					}
+				}
 			}
 		}
+		if targetOp != "" && scannedIDs[targetOp] != "" && !isDead(targetOp, scannedIDs[targetOp]) {
+			break
+		}
 	}
-	log.Printf("Scanned %d JS bundles, cached %d query IDs", len(scripts), len(cached))
+	if usable > 0 && (targetOp == "" || (scannedIDs[targetOp] != "" && !isDead(targetOp, scannedIDs[targetOp]))) {
+		scanUntil = now.Add(scanSuccessTTL)
+	} else {
+		scanUntil = now.Add(scanFailureWait)
+	}
+	log.Printf("Scanned %d JS bundles, cached %d query IDs", totalBundles, len(cached))
 }

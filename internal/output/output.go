@@ -127,16 +127,21 @@ func Tweet(tweet model.Tweet) map[string]any {
 func Compact(tweets []model.Tweet) []any {
 	out := make([]any, 0, len(tweets))
 	for _, tweet := range tweets {
-		text := oneLine(tweet.Text)
-		if runes := []rune(text); len(runes) > 140 {
-			text = string(runes[:137]) + "..."
-		}
-		out = append(out, map[string]any{
-			"id": tweet.ID, "author": "@" + tweet.Author.ScreenName, "text": text,
-			"likes": tweet.Metrics.Likes, "rts": tweet.Metrics.Retweets, "time": shortTime(tweet.CreatedAt),
-		})
+		out = append(out, CompactTweet(tweet))
 	}
 	return out
+}
+
+// CompactTweet converts one tweet to the compact summary shape.
+func CompactTweet(tweet model.Tweet) map[string]any {
+	text := oneLine(tweet.Text)
+	if runes := []rune(text); len(runes) > 140 {
+		text = string(runes[:137]) + "..."
+	}
+	return map[string]any{
+		"id": tweet.ID, "author": "@" + tweet.Author.ScreenName, "text": text,
+		"likes": tweet.Metrics.Likes, "rts": tweet.Metrics.Retweets, "time": shortTime(tweet.CreatedAt),
+	}
 }
 
 // User converts a profile.

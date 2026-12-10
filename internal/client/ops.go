@@ -136,7 +136,7 @@ func (c *Client) UserTweets(userID string, count int, cursor string) ([]model.Tw
 }
 
 func (c *Client) UserTweetsAndReplies(userID string, count int, cursor string) ([]model.Tweet, error) {
-	return c.userTimeline("UserTweetsAndReplies", userID, count, cursor)
+	return c.userTimeline("UserRepliesTimeline", userID, count, cursor)
 }
 
 func (c *Client) userTimeline(operation, userID string, count int, cursor string) ([]model.Tweet, error) {

@@ -47,6 +47,7 @@ type Client struct {
 	current     *accounts.Account
 	rate        Rate
 	http        Doer
+	bootstrap   Doer
 	fetch       model.FetchStatus
 	since       time.Time
 	until       time.Time
@@ -62,6 +63,12 @@ type Option func(*Client)
 
 // WithHTTP replaces the transport. Tests use this.
 func WithHTTP(doer Doer) Option { return func(c *Client) { c.http = doer } }
+
+// WithBootstrap replaces the homepage/script bootstrap transport. Tests use this.
+func WithBootstrap(doer Doer) Option { return func(c *Client) { c.bootstrap = doer } }
+
+// WithNow replaces the clock. Tests use this.
+func WithNow(fn func() time.Time) Option { return func(c *Client) { c.now = fn } }
 
 // WithSleep replaces delays. Tests use a no-op.
 func WithSleep(fn func(time.Duration)) Option { return func(c *Client) { c.sleep = fn } }
@@ -136,19 +143,32 @@ func (c *Client) graphqlPost(operation string, variables map[string]any, feature
 }
 
 func (c *Client) retryQuery(operation, queryID string, err error, do func(string) (map[string]any, error)) (map[string]any, error) {
-	apiErr, ok := err.(*errs.Error)
-	if !ok || (apiErr.Status != 404 && apiErr.Status != 422) {
-		return nil, err
+	currentID := queryID
+	currentErr := err
+	for attempt := 0; attempt < 2; attempt++ {
+		apiErr, ok := currentErr.(*errs.Error)
+		if !ok || (apiErr.Status != 404 && apiErr.Status != 422) {
+			return nil, currentErr
+		}
+		graphql.Invalidate(operation)
+		nextID, resolveErr := graphql.Resolve(operation, false, c.fetchText)
+		if resolveErr != nil {
+			if attempt > 0 {
+				return nil, currentErr
+			}
+			return nil, resolveErr
+		}
+		if nextID == "" || nextID == currentID {
+			return nil, currentErr
+		}
+		data, nextErr := do(nextID)
+		if nextErr == nil {
+			return data, nil
+		}
+		currentID = nextID
+		currentErr = nextErr
 	}
-	graphql.Invalidate(operation)
-	nextID, resolveErr := graphql.Resolve(operation, false, c.fetchText)
-	if resolveErr != nil {
-		return nil, resolveErr
-	}
-	if nextID == "" || nextID == queryID {
-		return nil, err
-	}
-	return do(nextID)
+	return nil, currentErr
 }
 
 func (c *Client) api(rawURL, method string, body map[string]any) (result map[string]any, err error) {
@@ -337,9 +357,14 @@ func (c *Client) fetchText(rawURL string) (text string, err error) {
 	defer func() { err = c.redactError(err) }()
 	// Homepage and script fetches stay off the API client. A failed
 	// bootstrap otherwise poisons the connection used for GraphQL.
-	transport, err := newBootstrap()
-	if err != nil {
-		return "", err
+	transport := c.bootstrap
+	if transport == nil {
+		var err error
+		transport, err = newBootstrap()
+		if err != nil {
+			return "", err
+		}
+		c.bootstrap = transport
 	}
 	req, err := c.bootstrapRequest(rawURL)
 	if err != nil {
@@ -350,7 +375,13 @@ func (c *Client) fetchText(rawURL string) (text string, err error) {
 		return "", err
 	}
 	body, err := readBody(resp)
-	return string(body), err
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return string(body), nil
 }
 
 func (c *Client) bootstrapRequest(rawURL string) (*http.Request, error) {

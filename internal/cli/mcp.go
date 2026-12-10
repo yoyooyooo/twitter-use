@@ -22,7 +22,7 @@ import (
 )
 
 // Version is reported in MCP serverInfo.
-const Version = "0.1.6"
+const Version = "0.1.7"
 
 const mcpInstructions = "Read and act on X (Twitter) with public reads separated from the primary identity. " +
 	"Public reads (search, tweet, article, and user/posts/followers/following/likes when screen_name is set) rotate pooled accounts automatically; do not switch accounts manually. " +
@@ -319,6 +319,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"cursor":  cursorProp,
 				"since":   sinceProp,
 				"until":   untilProp,
+				"compact": compactProp,
 				"as":      asProp,
 			}, []string{"id"}),
 			Annotations: readOnlyAnnotations(true),
@@ -331,11 +332,12 @@ func (r *mcpRunner) tools() []mcp.Tool {
 					cmdArgs = append(cmdArgs, "--ranking="+ranking)
 				}
 				cmdArgs = append(cmdArgs, "--", id)
+				compact := ar.optBool("compact")
 				as := ar.optString("as")
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, false, cmdArgs)
+				return r.run(as, compact, cmdArgs)
 			},
 		},
 		{

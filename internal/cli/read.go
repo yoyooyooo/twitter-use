@@ -387,6 +387,18 @@ func (a *app) thread(api *client.Client, tweets []model.Tweet, id, ranking strin
 			notice["platformReplies"] = tweet.Metrics.Replies
 		}
 	}
+	if a.compact {
+		var focalCompact any
+		if focal != nil {
+			focalCompact = output.CompactTweet(*focal)
+		}
+		payload := output.Success(map[string]any{
+			"focal": focalCompact, "ancestors": output.Compact(ancestors), "replies": output.Compact(replies),
+		})
+		payload["pagination"] = notice
+		_, err := output.Emit(a.out, payload, !a.yaml, a.yaml)
+		return err
+	}
 	var focalJSON any
 	if focal != nil {
 		focalJSON = output.Tweet(*focal)
