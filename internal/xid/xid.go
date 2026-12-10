@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,11 +24,20 @@ const (
 	epochMS = 1682924400 * 1000
 )
 
+const (
+	maxStaticImports  = 12
+	maxDynamicImports = 4
+)
+
 var (
-	ondemandRE   = regexp.MustCompile(`['"]ondemand\.s['"]\s*:\s*['"]([\w]*)['"]`)
-	ondemandIDRE = regexp.MustCompile(`(\d+):"ondemand\.s"`)
-	indicesRE    = regexp.MustCompile(`\(\w\[(\d{1,2})\],\s*16\)`)
-	migrateRE    = regexp.MustCompile(`https?://(?:www\.)?(?:twitter|x)\.com(?:/x)?/migrate(?:[/?])?tok=[a-zA-Z0-9%\-_]+`)
+	ondemandRE    = regexp.MustCompile(`['"]ondemand\.s['"]\s*:\s*['"]([\w]*)['"]`)
+	ondemandIDRE  = regexp.MustCompile(`(\d+):"ondemand\.s"`)
+	indicesRE     = regexp.MustCompile(`\(\w\[(\d{1,2})\],\s*16\)`)
+	migrateRE     = regexp.MustCompile(`https?://(?:www\.)?(?:twitter|x)\.com(?:/x)?/migrate(?:[/?])?tok=[a-zA-Z0-9%\-_]+`)
+	xwebEntryRE   = regexp.MustCompile(`https://abs\.twimg\.com/x-web/x-web/entry-client-[A-Za-z0-9_-]+\.js`)
+	xwebStaticRE  = regexp.MustCompile(`(?:from|import)\s*["'](\./assets/[A-Za-z0-9_.-]+\.js)["']`)
+	xwebDynamicRE = regexp.MustCompile(`import\(\s*["'\x60](\./[A-Za-z0-9_./-]+\.js)["'\x60]\s*\)`)
+	txHeaderRE    = regexp.MustCompile(`(?i)x-client-transaction-id`)
 )
 
 // Generator holds the key material parsed from the homepage and ondemand script.
@@ -55,6 +65,112 @@ func OnDemandURL(page string) string {
 		return ""
 	}
 	return ondemandScript(hash[1])
+}
+
+// ResolveScript fetches the transaction key-index script from either legacy
+// responsive-web ondemand bundles or the Vite x-web module graph.
+func ResolveScript(page string, fetch func(string) (string, error)) (string, error) {
+	if fetch == nil {
+		return "", fmt.Errorf("missing script fetcher")
+	}
+	if legacyURL := OnDemandURL(page); legacyURL != "" {
+		return fetch(legacyURL)
+	}
+	entryURL := xwebEntryRE.FindString(page)
+	if entryURL == "" {
+		return "", fmt.Errorf("ondemand file URL missing")
+	}
+	entryJS, err := fetch(entryURL)
+	if err != nil {
+		return "", err
+	}
+	if script, ok := resolveBotoxFromChunk(entryURL, entryJS, fetch); ok {
+		return script, nil
+	}
+	seen := map[string]bool{entryURL: true}
+	checked := 0
+	for _, match := range xwebStaticRE.FindAllStringSubmatch(entryJS, -1) {
+		if checked >= maxStaticImports {
+			break
+		}
+		chunkURL := resolveTwimgURL(entryURL, match[1])
+		if chunkURL == "" || seen[chunkURL] {
+			continue
+		}
+		seen[chunkURL] = true
+		checked++
+		chunkJS, err := fetch(chunkURL)
+		if err != nil {
+			continue
+		}
+		if script, ok := resolveBotoxFromChunk(chunkURL, chunkJS, fetch); ok {
+			return script, nil
+		}
+	}
+	return "", fmt.Errorf("ondemand file URL missing")
+}
+
+func resolveBotoxFromChunk(chunkURL, chunkJS string, fetch func(string) (string, error)) (string, bool) {
+	locs := txHeaderRE.FindAllStringIndex(chunkJS, -1)
+	if len(locs) == 0 {
+		return "", false
+	}
+	seen := map[string]bool{}
+	tried := 0
+	for _, loc := range locs {
+		pos := loc[0]
+		var candidates []string
+		beforeStart := pos - 3000
+		if beforeStart < 0 {
+			beforeStart = 0
+		}
+		beforeMatches := xwebDynamicRE.FindAllStringSubmatch(chunkJS[beforeStart:pos], -1)
+		for i := len(beforeMatches) - 1; i >= 0; i-- {
+			candidates = append(candidates, beforeMatches[i][1])
+		}
+		afterEnd := pos + 1500
+		if afterEnd > len(chunkJS) {
+			afterEnd = len(chunkJS)
+		}
+		for _, m := range xwebDynamicRE.FindAllStringSubmatch(chunkJS[pos:afterEnd], -1) {
+			candidates = append(candidates, m[1])
+		}
+		for _, rel := range candidates {
+			if tried >= maxDynamicImports {
+				return "", false
+			}
+			targetURL := resolveTwimgURL(chunkURL, rel)
+			if targetURL == "" || seen[targetURL] {
+				continue
+			}
+			seen[targetURL] = true
+			tried++
+			script, err := fetch(targetURL)
+			if err != nil {
+				continue
+			}
+			if len(indicesRE.FindAllStringSubmatch(script, -1)) >= 2 {
+				return script, true
+			}
+		}
+	}
+	return "", false
+}
+
+func resolveTwimgURL(baseRaw, rel string) string {
+	baseURL, err := url.Parse(baseRaw)
+	if err != nil {
+		return ""
+	}
+	ref, err := url.Parse(rel)
+	if err != nil {
+		return ""
+	}
+	resolved := baseURL.ResolveReference(ref)
+	if resolved.Scheme != "https" || resolved.User != nil || (resolved.Port() != "" && resolved.Port() != "443") || !strings.EqualFold(resolved.Hostname(), "abs.twimg.com") {
+		return ""
+	}
+	return resolved.String()
 }
 
 func ondemandScript(hash string) string {
@@ -130,6 +246,9 @@ func (g *Generator) animation(page string) (string, error) {
 	frames := loadingFrames(page)
 	if len(g.keyBytes) < 6 || len(frames) == 0 {
 		return "", fmt.Errorf("missing animation frames")
+	}
+	if g.rowIndex < 0 || g.rowIndex >= len(g.keyBytes) {
+		return "", fmt.Errorf("row index %d out of range", g.rowIndex)
 	}
 	row := int(g.keyBytes[g.rowIndex]) % 16
 	frameTime := 1
@@ -333,7 +452,7 @@ func loadingFrames(page string) []*html.Node {
 	var frames []*html.Node
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode {
+		if n.Type == html.ElementNode && strings.EqualFold(n.Data, "svg") {
 			for _, attr := range n.Attr {
 				if attr.Key == "id" && strings.HasPrefix(attr.Val, "loading-x-anim") {
 					frames = append(frames, n)

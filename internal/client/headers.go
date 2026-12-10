@@ -2,11 +2,30 @@ package client
 
 import (
 	"log"
+	"sync"
+	"time"
 
 	http "github.com/bogdanfinn/fhttp"
 	"github.com/yoyooyooo/twitter-use/internal/graphql"
 	"github.com/yoyooyooo/twitter-use/internal/xid"
 )
+
+const transactionCacheTTL = 45 * time.Minute
+
+var (
+	txCacheMu      sync.Mutex
+	txCached       *xid.Generator
+	txCacheExpires time.Time
+	txInflight     chan struct{}
+)
+
+func resetTransactionCache() {
+	txCacheMu.Lock()
+	txCached = nil
+	txCacheExpires = time.Time{}
+	txInflight = nil
+	txCacheMu.Unlock()
+}
 
 func (c *Client) cookieHeader() string {
 	if c.creds.Cookie != "" {
@@ -57,6 +76,41 @@ func (c *Client) ensureTransaction() {
 		return
 	}
 	c.triedTx = true
+	now := c.now()
+	txCacheMu.Lock()
+	if txCached != nil && now.Before(txCacheExpires) {
+		c.transaction = txCached
+		txCacheMu.Unlock()
+		return
+	}
+	if wait := txInflight; wait != nil {
+		txCacheMu.Unlock()
+		<-wait
+		txCacheMu.Lock()
+		if txCached != nil && c.now().Before(txCacheExpires) {
+			c.transaction = txCached
+		}
+		txCacheMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	txInflight = done
+	txCacheMu.Unlock()
+
+	var built *xid.Generator
+	defer func() {
+		txCacheMu.Lock()
+		if built != nil {
+			txCached = built
+			txCacheExpires = c.now().Add(transactionCacheTTL)
+		}
+		if txInflight == done {
+			txInflight = nil
+		}
+		close(done)
+		txCacheMu.Unlock()
+	}()
+
 	// https://x.com without a session is the logged-out shell and no longer
 	// embeds the webpack map. /explore with the account cookie still does.
 	// The first connection to x.com is often reset, so try twice.
@@ -74,12 +128,7 @@ func (c *Client) ensureTransaction() {
 		}
 	}
 	graphql.UpdateFeatures(page)
-	ondemandURL := xid.OnDemandURL(page)
-	if ondemandURL == "" {
-		log.Printf("Failed to init ClientTransaction: ondemand file URL missing")
-		return
-	}
-	script, err := c.fetchText(ondemandURL)
+	script, err := xid.ResolveScript(page, c.fetchText)
 	if err != nil {
 		log.Printf("Failed to init ClientTransaction: %s", err)
 		return
@@ -89,6 +138,7 @@ func (c *Client) ensureTransaction() {
 		log.Printf("Failed to init ClientTransaction: %s", err)
 		return
 	}
+	built = gen
 	c.transaction = gen
 	log.Printf("ClientTransaction initialized")
 }

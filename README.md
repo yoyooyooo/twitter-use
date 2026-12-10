@@ -34,7 +34,7 @@ Download the latest static binary. The script resolves the GitHub Release, check
 curl -fsSL https://raw.githubusercontent.com/yoyooyooo/twitter-use/main/install.sh | sh
 ```
 
-Pin a release with `sh -s -- v0.1.6`. `TWITTER_INSTALL_DIR` changes the destination. Supported files are `twitter-linux-amd64`, `twitter-linux-arm64`, `twitter-darwin-amd64`, and `twitter-darwin-arm64`.
+Pin a release with `sh -s -- v0.1.7`. `TWITTER_INSTALL_DIR` changes the destination. Supported files are `twitter-linux-amd64`, `twitter-linux-arm64`, `twitter-darwin-amd64`, and `twitter-darwin-arm64`.
 
 From a checkout, with Go 1.27.2 or newer:
 
@@ -138,7 +138,7 @@ Local files:
 
 On macOS the browser path can read cookies through the Keychain. On Linux it uses `secret-tool`. Windows app-bound cookie decryption is not implemented; use the environment variables there. Tokens are sent only to X.
 
-Bootstrap requests attach cookies only to HTTPS `x.com` or `twitter.com`. Redirects outside these hosts, to HTTP, or to a nonstandard port drop credential headers. API error messages redact known login and cookie values before truncation or display.
+Bootstrap requests attach cookies only to HTTPS `x.com`, `pro.x.com`, or `twitter.com`. Redirects outside these hosts, to HTTP, or to a nonstandard port drop credential headers. API error messages redact known login and cookie values before truncation or display.
 
 ## Limits
 

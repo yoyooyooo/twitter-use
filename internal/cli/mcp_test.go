@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yoyooyooo/twitter-use/internal/client"
+	"github.com/yoyooyooo/twitter-use/internal/model"
 )
 
 func runMCPSession(t *testing.T, args []string, lines ...string) []map[string]any {
@@ -78,6 +81,29 @@ func TestMCPToolSurfaceAndSkill(t *testing.T) {
 	if !strings.Contains(text, "You do not pass `--as primary`") {
 		t.Fatalf("unexpected skill output: %s", text)
 	}
+
+	initRes, _ := replies[0]["result"].(map[string]any)
+	serverInfo, _ := initRes["serverInfo"].(map[string]any)
+	if gotVer, _ := serverInfo["version"].(string); gotVer != "0.1.7" {
+		t.Fatalf("serverInfo.version = %q, want 0.1.7", gotVer)
+	}
+
+	var tweetTool map[string]any
+	for _, item := range rawTools {
+		tool, _ := item.(map[string]any)
+		if tool["name"] == "tweet" {
+			tweetTool = tool
+			break
+		}
+	}
+	if tweetTool == nil {
+		t.Fatal("tweet tool missing")
+	}
+	schema, _ := tweetTool["inputSchema"].(map[string]any)
+	props, _ := schema["properties"].(map[string]any)
+	if _, ok := props["compact"]; !ok {
+		t.Fatalf("tweet tool inputSchema missing compact property: %#v", props)
+	}
 }
 
 func TestMCPValidationErrorsStayOffNetworkAndStdoutIsClean(t *testing.T) {
@@ -99,11 +125,17 @@ func TestMCPValidationErrorsStayOffNetworkAndStdoutIsClean(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"golang","max":501}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{"as":"missing"}}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"posts","arguments":{"username":"ada"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tweet","arguments":{"id":"not-a-id","compact":true}}}`,
 	)
-	if len(replies) != 3 {
-		t.Fatalf("expected 3 replies, got %d", len(replies))
+	if len(replies) != 4 {
+		t.Fatalf("expected 4 replies, got %d", len(replies))
 	}
-	for i, wantSubstr := range []string{"exceeds the fetch ceiling of 500", `No account "missing"`, "unknown argument(s): username"} {
+	for i, wantSubstr := range []string{
+		"exceeds the fetch ceiling of 500",
+		`No account "missing"`,
+		"unknown argument(s): username",
+		"tweet id must be numeric or a status URL",
+	} {
 		res, _ := replies[i]["result"].(map[string]any)
 		if res["isError"] != true {
 			t.Fatalf("reply %d expected isError=true, got %#v", i+1, res)
@@ -136,5 +168,44 @@ func TestMCPRejectsOutputFormatFlags(t *testing.T) {
 	root.SetArgs([]string{"mcp", "--json"})
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "speaks JSON-RPC") {
 		t.Fatalf("expected JSON-RPC flag error, got %v", err)
+	}
+}
+
+func TestThreadEmitsCompactEnvelopeEvenWithoutJSONFlag(t *testing.T) {
+	t.Setenv("OUTPUT", "rich")
+	api, err := client.New(client.Credentials{AuthToken: "alpha", CT0: "ct0a"}, nil, client.Rate{}, client.WithoutTransaction())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tweets := []model.Tweet{
+		{ID: "10", Text: "root post", Author: model.Author{ID: "1", ScreenName: "root", Name: "Root"}, ConversationID: "10"},
+		{ID: "20", Text: "focal post", Author: model.Author{ID: "2", ScreenName: "ada", Name: "Ada"}, InReplyToStatusID: "10", ConversationID: "10", Metrics: model.Metrics{Likes: 7, Retweets: 2, Replies: 1}},
+		{ID: "30", Text: "reply post", Author: model.Author{ID: "3", ScreenName: "bob", Name: "Bob"}, InReplyToStatusID: "20", ConversationID: "10"},
+	}
+
+	var out, errBuf bytes.Buffer
+	a := &app{out: &out, err: &errBuf, compact: true}
+	if err := a.thread(api, tweets, "20", "Relevance", false); err != nil {
+		t.Fatalf("thread compact error: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("expected compact JSON even under OUTPUT=rich, got %q: %v", out.String(), err)
+	}
+	if parsed["ok"] != true {
+		t.Fatalf("unexpected envelope: %#v", parsed)
+	}
+	data, _ := parsed["data"].(map[string]any)
+	focal, _ := data["focal"].(map[string]any)
+	if focal["id"] != "20" || focal["author"] != "@ada" || focal["likes"] != float64(7) {
+		t.Fatalf("unexpected compact focal: %#v", focal)
+	}
+	if _, hasFullAuthorObj := focal["metrics"]; hasFullAuthorObj {
+		t.Fatalf("expected compact focal shape without full metrics object, got %#v", focal)
+	}
+	ancestors, _ := data["ancestors"].([]any)
+	replies, _ := data["replies"].([]any)
+	if len(ancestors) != 1 || len(replies) != 1 {
+		t.Fatalf("expected 1 ancestor and 1 reply, got %d / %d", len(ancestors), len(replies))
 	}
 }

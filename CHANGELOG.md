@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.1.7
+
+`posts --with-replies` (and `posts` with `with_replies: true` in `twitter mcp`) now queries `UserRepliesTimeline` instead of the retired `UserTweetsAndReplies` GraphQL operation.
+
+`X-Client-Transaction-Id` setup now resolves X's Vite `x-web` module graph alongside legacy `ondemand.s` bundles, ignores non-`<svg>` `loading-x-anim-*` wrapper nodes, and caches the initialized transaction generator in-process for 45 minutes so `twitter mcp` tool calls do not re-fetch `/explore` on every request.
+
+404 query-ID refresh skips already-invalidated stale IDs returned by `twitter-openapi` and falls back to `pro.x.com` client bundles without permanently disabling future rescans after an empty scan.
+
+`twitter mcp`'s `tweet` tool (and `twitter --compact tweet`) accepts `compact` to emit compact `focal`, `ancestors`, and `replies` summaries.
+
 ## 0.1.6
 
 Per-operation GraphQL pipeline gates (`DenySuspendedUsers` / `ProductDisabled`) now cool a pooled sub-account for 24 hours on that single operation (`SearchTimeline`) instead of setting `auth_blocked_until`, keeping read-only sub-accounts active in rotation for `user`, `posts`, `tweet`, `followers`, `following`, and `likes`.

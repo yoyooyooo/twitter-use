@@ -34,7 +34,7 @@ Agent 翻公开帖子时，不必消耗那个用来点赞、加书签和关注�
 curl -fsSL https://raw.githubusercontent.com/yoyooyooo/twitter-use/main/install.sh | sh
 ```
 
-固定版本用 `sh -s -- v0.1.6`。`TWITTER_INSTALL_DIR` 可以改安装目录。支持 `twitter-linux-amd64`、`twitter-linux-arm64`、`twitter-darwin-amd64`、`twitter-darwin-arm64`。
+固定版本用 `sh -s -- v0.1.7`。`TWITTER_INSTALL_DIR` 可以改安装目录。支持 `twitter-linux-amd64`、`twitter-linux-arm64`、`twitter-darwin-amd64`、`twitter-darwin-arm64`。
 
 在检出目录里用 Go 1.27.2 或更新版本编译：
 
@@ -138,7 +138,7 @@ export TWITTER_PROXY=http://proxy.example:8080
 
 macOS 上，浏览器路径可能通过钥匙串读取 Cookie。Linux 使用 `secret-tool`。Windows 的应用绑定 Cookie 解密没有实现，请用环境变量。令牌只发给 X。
 
-初始化请求只向 HTTPS 的 `x.com` 或 `twitter.com` 附带 Cookie。重定向到其他主机、HTTP 或非标准端口时，会移除凭据请求头。API 错误信息在截断或显示之前，会将已知的登录凭据和 Cookie 值脱敏。
+初始化请求只向 HTTPS 的 `x.com`、`pro.x.com` 或 `twitter.com` 附带 Cookie。重定向到其他主机、HTTP 或非标准端口时，会移除凭据请求头。API 错误信息在截断或显示之前，会将已知的登录凭据和 Cookie 值脱敏。
 
 ## 限制
 

@@ -17,7 +17,7 @@ func credentialURL(u *url.URL) bool {
 		return false
 	}
 	switch strings.ToLower(u.Hostname()) {
-	case "x.com", "twitter.com":
+	case "x.com", "pro.x.com", "twitter.com":
 		return true
 	}
 	return false

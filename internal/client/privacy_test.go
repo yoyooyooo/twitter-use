@@ -18,6 +18,7 @@ func TestBootstrapCookiesStayOnHTTPSFirstPartyHosts(t *testing.T) {
 		want bool
 	}{
 		{"https://x.com/explore", true},
+		{"https://pro.x.com/", true},
 		{"https://twitter.com/x/migrate?tok=example", true},
 		{"https://X.COM:443/explore", true},
 		{"http://x.com/x/migrate?tok=example", false},
