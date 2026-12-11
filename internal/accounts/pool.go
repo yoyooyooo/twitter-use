@@ -361,11 +361,20 @@ func New(list []Account, statePath string) (*Pool, error) {
 
 // Acquire returns the sticky account, or the least recently used usable one.
 func (p *Pool) Acquire(operation string) (*Account, error) {
-	now := float64(time.Now().UnixNano()) / 1e9
+	return p.AcquireAt(operation, time.Now(), nil)
+}
+
+// AcquireAt returns the sticky account or the least recently used usable account
+// at now, skipping any account labels present in exclude.
+func (p *Pool) AcquireAt(operation string, now time.Time, exclude map[string]bool) (*Account, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowSec := float64(now.UnixNano()) / 1e9
 	var chosen *Account
 	err := p.withState(func(state map[string]any) error {
-		if sticky, ok := p.byLabel[p.sticky]; ok && usable(state, sticky, operation, now) {
-			touch(state, sticky, now)
+		if sticky, ok := p.byLabel[p.sticky]; ok && !exclude[sticky.Label] && usable(state, sticky, operation, nowSec) {
+			touch(state, sticky, nowSec)
 			copy := sticky
 			chosen = &copy
 			return nil
@@ -375,7 +384,7 @@ func (p *Pool) Acquire(operation string) (*Account, error) {
 		var bestUsed float64
 		for i := range p.Accounts {
 			account := p.Accounts[i]
-			if !usable(state, account, operation, now) {
+			if exclude[account.Label] || !usable(state, account, operation, nowSec) {
 				continue
 			}
 			used := lastUsed(state, account)
@@ -389,7 +398,7 @@ func (p *Pool) Acquire(operation string) (*Account, error) {
 			return nil
 		}
 		p.sticky = best.Label
-		touch(state, *best, now)
+		touch(state, *best, nowSec)
 		chosen = best
 		return nil
 	})

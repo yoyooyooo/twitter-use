@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.8
+
+`twitter mcp`'s `home` tool now accepts `tab` and `feed` as aliases for `type` (`for-you` or `following`, rejecting conflicting values with `invalid_input`) and clarifies in MCP discovery metadata that `home` serves the home feed timeline (there is no separate `feed` tool).
+
+Read-only HTTP `GET` calls and read-only GraphQL `POST` queries (`HomeTimeline`, `HomeLatestTimeline`, `Bookmarks`, `SearchTimeline`, `Followers`, `Following`, `Viewer`) now perform a single context-aware retry (`175ms` backoff, rewinding JSON request bodies) on transient transport drops (`EOF`, `ErrUnexpectedEOF`, connection reset, broken pipe, closed connection, HTTP/2 `GOAWAY`), while write mutations never retry on `EOF`.
+
+`search` (`SearchTimeline`) in automatic pool mode now tracks tried accounts per request with clock-consistent `AcquireAt`, records the 24-hour `SearchTimeline` cooldown on every gated pooled account (including single-account pools and the final account when all fail), and fails over transparently within the same call when any healthy pooled account remains, without failing over when `as` is explicitly set.
+
 ## 0.1.7
 
 `posts --with-replies` (and `posts` with `with_replies: true` in `twitter mcp`) now queries `UserRepliesTimeline` instead of the retired `UserTweetsAndReplies` GraphQL operation.

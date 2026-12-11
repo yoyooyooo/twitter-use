@@ -34,7 +34,7 @@ Agent 翻公开帖子时，不必消耗那个用来点赞、加书签和关注�
 curl -fsSL https://raw.githubusercontent.com/yoyooyooo/twitter-use/main/install.sh | sh
 ```
 
-固定版本用 `sh -s -- v0.1.7`。`TWITTER_INSTALL_DIR` 可以改安装目录。支持 `twitter-linux-amd64`、`twitter-linux-arm64`、`twitter-darwin-amd64`、`twitter-darwin-arm64`。
+固定版本用 `sh -s -- v0.1.8`。`TWITTER_INSTALL_DIR` 可以改安装目录。支持 `twitter-linux-amd64`、`twitter-linux-arm64`、`twitter-darwin-amd64`、`twitter-darwin-arm64`。
 
 在检出目录里用 Go 1.27.2 或更新版本编译：
 
@@ -107,7 +107,7 @@ export TWITTER_PROXY=http://proxy.example:8080
 
 第一条命令之前先跑 `twitter skill`。它打印这份二进制自己的账号和翻页规则。For You 是 `twitter home`；主账号已经是默认身份，`--as` 只用于覆盖。
 
-运行 `twitter mcp` 可通过标准输入输出（stdio）启动 Model Context Protocol（MCP）服务，支持换行分隔与 `Content-Length` 两种 JSON-RPC 2.0 帧格式，暴露与命令行一致的公开读与可逆写工具（`bookmark_folders` 对应 `bookmarks folders`，`twitter://skill` 提供内置指南），日志仅输出到 stderr。
+运行 `twitter mcp` 可通过标准输入输出（stdio）启动 Model Context Protocol（MCP）服务，支持换行分隔与 `Content-Length` 两种 JSON-RPC 2.0 帧格式，暴露与命令行一致的公开读与可逆写工具（`home` 读取首页信息流，支持通过 `type`、`tab` 或 `feed` 选择 `for-you` / `following`，不存在单独的 `feed` 工具；`bookmark_folders` 对应 `bookmarks folders`；`twitter://skill` 提供内置指南），日志仅输出到 stderr。
 
 ## 命令
 

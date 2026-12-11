@@ -63,7 +63,7 @@ Stdout that is not a terminal is JSON. On a terminal, add `--json`. Do not parse
 
 ## MCP
 
-`twitter mcp` serves the same read and reversible-write surface over stdio JSON-RPC (`bookmark_folders` maps to `bookmarks folders`, and `twitter://skill` serves this guide). Diagnostic logs stay on stderr. Every tool accepts an optional `as` override and obeys the same primary-versus-pool rules.
+`twitter mcp` serves the same read and reversible-write surface over stdio JSON-RPC (`home` reads the home feed timeline `'for-you'` or `'following'` via `type`, `tab`, or `feed` — there is no `feed` tool; `bookmark_folders` maps to `bookmarks folders`; and `twitter://skill` serves this guide). Diagnostic logs stay on stderr. Every tool accepts an optional `as` override and obeys the same primary-versus-pool rules.
 
 ## Do not
 

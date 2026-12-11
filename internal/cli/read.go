@@ -57,11 +57,18 @@ func homeCmd(a *app) *cobra.Command {
 	var f pageFlags
 	var feedType string
 	cmd := &cobra.Command{Use: "home", Short: "Home timeline for the current identity", RunE: func(cmd *cobra.Command, _ []string) error {
+		resolvedFeed := strings.TrimSpace(feedType)
+		if resolvedFeed == "" {
+			resolvedFeed = "for-you"
+		}
+		if resolvedFeed != "for-you" && resolvedFeed != "following" {
+			return a.fail(errs.Input("--type must be one of: for-you, following"))
+		}
 		return a.tweets(cmd, false, "home", f.max, f.full, f.output, func(api *client.Client, count int) ([]model.Tweet, error) {
 			if err := a.applyWindow(api, f.since, f.until); err != nil {
 				return nil, err
 			}
-			if feedType == "following" {
+			if resolvedFeed == "following" {
 				return api.FollowingFeed(count, false, f.cursor)
 			}
 			return api.Home(count, false, f.cursor)

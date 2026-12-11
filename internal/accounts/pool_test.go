@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConfigDirIsOurs(t *testing.T) {
@@ -162,5 +163,24 @@ func TestOperationKey(t *testing.T) {
 	got := OperationKey("https://x.com/i/api/graphql/abc/TweetDetail?variables=1")
 	if got != "TweetDetail" {
 		t.Fatal(got)
+	}
+}
+
+func TestAcquireAtHonorsClockAndExcludeSet(t *testing.T) {
+	list, err := ParseAccounts("alpha ct0a\nbeta ct0b\ngamma ct0c\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := New(list, filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	if err := pool.Cool(list[0], "SearchTimeline", GateCooldownUntil(base)); err != nil {
+		t.Fatal(err)
+	}
+	pick, err := pool.AcquireAt("SearchTimeline", base.Add(time.Minute), map[string]bool{list[1].Label: true})
+	if err != nil || pick == nil || pick.Label != list[2].Label {
+		t.Fatalf("expected gamma after cooling alpha at custom clock and excluding beta, got %#v (%v)", pick, err)
 	}
 }

@@ -2,12 +2,17 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"math/rand"
+	"net"
 	"strings"
+	"syscall"
 	"time"
 
 	http "github.com/bogdanfinn/fhttp"
@@ -20,11 +25,22 @@ import (
 )
 
 const (
-	absoluteMax    = 500
-	emptyPageLimit = 2
+	absoluteMax                 = 500
+	emptyPageLimit              = 2
+	readOnlyTransportRetryDelay = 175 * time.Millisecond
 )
 
 var resumeStops = map[string]struct{}{"max_count": {}, "rate_limited": {}, "attempt_limit": {}}
+
+var readOnlyPostOperations = map[string]struct{}{
+	"HomeTimeline":       {},
+	"HomeLatestTimeline": {},
+	"Bookmarks":          {},
+	"SearchTimeline":     {},
+	"Followers":          {},
+	"Following":          {},
+	"Viewer":             {},
+}
 
 // Credentials is one login. Cookie is the full browser cookie header, if any.
 type Credentials struct {
@@ -46,7 +62,9 @@ type Client struct {
 	pool        *accounts.Pool
 	current     *accounts.Account
 	rate        Rate
+	ctx         context.Context
 	http        Doer
+	customHTTP  bool
 	bootstrap   Doer
 	fetch       model.FetchStatus
 	since       time.Time
@@ -54,6 +72,7 @@ type Client struct {
 	transaction *xid.Generator
 	triedTx     bool
 	sleep       func(time.Duration)
+	customSleep bool
 	now         func() time.Time
 	tx          bool
 }
@@ -61,8 +80,22 @@ type Client struct {
 // Option configures a client.
 type Option func(*Client)
 
+// WithContext attaches a request context for cancellation and retry backoff.
+func WithContext(ctx context.Context) Option {
+	return func(c *Client) {
+		if ctx != nil {
+			c.ctx = ctx
+		}
+	}
+}
+
 // WithHTTP replaces the transport. Tests use this.
-func WithHTTP(doer Doer) Option { return func(c *Client) { c.http = doer } }
+func WithHTTP(doer Doer) Option {
+	return func(c *Client) {
+		c.http = doer
+		c.customHTTP = doer != nil
+	}
+}
 
 // WithBootstrap replaces the homepage/script bootstrap transport. Tests use this.
 func WithBootstrap(doer Doer) Option { return func(c *Client) { c.bootstrap = doer } }
@@ -71,14 +104,29 @@ func WithBootstrap(doer Doer) Option { return func(c *Client) { c.bootstrap = do
 func WithNow(fn func() time.Time) Option { return func(c *Client) { c.now = fn } }
 
 // WithSleep replaces delays. Tests use a no-op.
-func WithSleep(fn func(time.Duration)) Option { return func(c *Client) { c.sleep = fn } }
+func WithSleep(fn func(time.Duration)) Option {
+	return func(c *Client) {
+		if fn != nil {
+			c.sleep = fn
+			c.customSleep = true
+		}
+	}
+}
 
 // WithoutTransaction skips homepage transaction-id setup.
 func WithoutTransaction() Option { return func(c *Client) { c.tx = false } }
 
 // New builds a client. A nil pool means the single login in creds.
 func New(creds Credentials, pool *accounts.Pool, rate Rate, opts ...Option) (*Client, error) {
-	c := &Client{creds: creds, pool: pool, rate: rate, sleep: time.Sleep, now: time.Now, tx: true}
+	c := &Client{
+		creds: creds,
+		pool:  pool,
+		rate:  rate,
+		ctx:   context.Background(),
+		sleep: time.Sleep,
+		now:   time.Now,
+		tx:    true,
+	}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -93,6 +141,13 @@ func New(creds Credentials, pool *accounts.Pool, rate Rate, opts ...Option) (*Cl
 		c.ensureTransaction()
 	}
 	return c, nil
+}
+
+func (c *Client) context() context.Context {
+	if c.ctx != nil {
+		return c.ctx
+	}
+	return context.Background()
 }
 
 // FetchStatus is the latest pagination record.
@@ -174,36 +229,43 @@ func (c *Client) retryQuery(operation, queryID string, err error, do func(string
 func (c *Client) api(rawURL, method string, body map[string]any) (result map[string]any, err error) {
 	defer func() { err = c.redactError(err) }()
 	operation := accounts.OperationKey(rawURL)
-	switches := 0
-	maxSwitches := 0
-	if c.pool != nil && len(c.pool.Accounts) > 1 {
-		maxSwitches = len(c.pool.Accounts) - 1
-		account, err := c.pool.Acquire(operation)
+	readOnly := isReadOnlyRequest(method, operation)
+	var bodyBytes []byte
+	if body != nil {
+		bodyBytes, err = json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+	}
+	tried := map[string]bool{}
+	if c.pool != nil && len(c.pool.Accounts) > 0 {
+		account, err := c.pool.AcquireAt(operation, c.now(), tried)
 		if err != nil {
 			return nil, err
 		}
 		if account == nil {
 			return nil, errs.API(429, "All pooled accounts are cooling down for "+operation)
 		}
+		tried[account.Label] = true
 		c.use(account)
 	}
 	attempt := 0
+	transportRetries := 0
 	for {
 		headers := c.headers(rawURL, method)
-		var reader *bytes.Reader
-		if body != nil {
-			raw, err := json.Marshal(body)
-			if err != nil {
-				return nil, err
-			}
-			reader = bytes.NewReader(raw)
-		}
 		var req *http.Request
 		var err error
-		if reader != nil {
-			req, err = http.NewRequest(method, rawURL, reader)
+		if bodyBytes != nil {
+			req, err = http.NewRequestWithContext(c.context(), method, rawURL, bytes.NewReader(bodyBytes))
+			if err == nil {
+				snapshot := bodyBytes
+				req.ContentLength = int64(len(snapshot))
+				req.GetBody = func() (io.ReadCloser, error) {
+					return io.NopCloser(bytes.NewReader(snapshot)), nil
+				}
+			}
 		} else {
-			req, err = http.NewRequest(method, rawURL, nil)
+			req, err = http.NewRequestWithContext(c.context(), method, rawURL, nil)
 		}
 		if err != nil {
 			return nil, errs.Network(err.Error())
@@ -211,32 +273,49 @@ func (c *Client) api(rawURL, method string, body map[string]any) (result map[str
 		req.Header = headers
 		resp, err := c.http.Do(req)
 		if err != nil {
-			if attempt == 0 {
-				if transport, nerr := newTransport(); nerr == nil {
-					c.http = transport
+			if readOnly && transportRetries < 1 && isTransientTransportError(err, c.context()) {
+				if !c.waitContext(readOnlyTransportRetryDelay) {
+					if ctxErr := c.context().Err(); ctxErr != nil {
+						return nil, errs.Network(ctxErr.Error())
+					}
+					return nil, errs.Network(err.Error())
 				}
-				attempt++
+				c.resetDefaultTransport()
+				transportRetries++
 				continue
 			}
 			return nil, errs.Network(err.Error())
 		}
 		payload, err := readBody(resp)
 		if err != nil {
+			if readOnly && transportRetries < 1 && isTransientTransportError(err, c.context()) {
+				if !c.waitContext(readOnlyTransportRetryDelay) {
+					if ctxErr := c.context().Err(); ctxErr != nil {
+						return nil, errs.Network(ctxErr.Error())
+					}
+					return nil, errs.Network(err.Error())
+				}
+				c.resetDefaultTransport()
+				transportRetries++
+				continue
+			}
 			return nil, errs.Network(err.Error())
 		}
 		status := resp.StatusCode
 		emptyForbidden := status == 403 && len(bytes.TrimSpace(payload)) == 0
 		if emptyForbidden && attempt < 2 {
-			if transport, nerr := newTransport(); nerr == nil {
-				c.http = transport
-			}
+			c.resetDefaultTransport()
 			attempt++
 			continue
 		}
-		if (status == 401 || (status == 403 && !emptyForbidden)) && c.switchAccount(operation, "auth failure", accounts.AuthBlockUntil(c.now()), true, &switches, maxSwitches) {
+		if (status == 401 || (status == 403 && !emptyForbidden)) && c.switchAccount(operation, "auth failure", accounts.AuthBlockUntil(c.now()), true, tried) {
+			attempt = 0
+			transportRetries = 0
 			continue
 		}
-		if status == 429 && c.switchAccount(operation, "429", c.cooldown(resp.Header), false, &switches, maxSwitches) {
+		if status == 429 && c.switchAccount(operation, "429", c.cooldown(resp.Header), false, tried) {
+			attempt = 0
+			transportRetries = 0
 			continue
 		}
 		if status == 429 && attempt < c.rate.MaxRetries {
@@ -245,6 +324,12 @@ func (c *Client) api(rawURL, method string, body map[string]any) (result map[str
 			continue
 		}
 		if status >= 400 {
+			if status != 404 && status != 422 && isOperationGateError(string(payload)) &&
+				c.switchAccount(operation, "operation gate", accounts.GateCooldownUntil(c.now()), false, tried) {
+				attempt = 0
+				transportRetries = 0
+				continue
+			}
 			return nil, errs.API(status, clip(c.redact(string(payload)), 500))
 		}
 		if len(bytes.TrimSpace(payload)) == 0 {
@@ -262,27 +347,28 @@ func (c *Client) api(rawURL, method string, body map[string]any) (result map[str
 			return map[string]any{}, nil
 		}
 		if errors, ok := obj["errors"].([]any); ok && len(errors) > 0 {
-			first, _ := errors[0].(map[string]any)
-			message := jsonx.String(first["message"])
-			if message == "" {
-				message = "Unknown error"
-			}
-			code := jsonx.Int(first["code"], 0)
-			if code == 88 && c.switchAccount(operation, "code 88", c.cooldown(resp.Header), false, &switches, maxSwitches) {
+			code, message, hasCode88, hasGate, hasAuthBlock, hasRate348 := classifyGraphQLErrors(errors)
+			if hasCode88 && c.switchAccount(operation, "code 88", c.cooldown(resp.Header), false, tried) {
+				attempt = 0
+				transportRetries = 0
 				continue
 			}
-			if code == 88 && attempt < c.rate.MaxRetries {
+			if hasCode88 && attempt < c.rate.MaxRetries {
 				c.backoff(attempt)
 				attempt++
 				continue
 			}
-			if isOperationGateError(message) && c.switchAccount(operation, "operation gate", accounts.GateCooldownUntil(c.now()), false, &switches, maxSwitches) {
+			if hasGate && c.switchAccount(operation, "operation gate", accounts.GateCooldownUntil(c.now()), false, tried) {
+				attempt = 0
+				transportRetries = 0
 				continue
 			}
-			if isAccountAuthBlockedError(code, message) && c.switchAccount(operation, "account blocked", accounts.AuthBlockUntil(c.now()), true, &switches, maxSwitches) {
+			if hasAuthBlock && c.switchAccount(operation, "account blocked", accounts.AuthBlockUntil(c.now()), true, tried) {
+				attempt = 0
+				transportRetries = 0
 				continue
 			}
-			if code == 348 || code == 349 {
+			if hasRate348 || code == 348 || code == 349 {
 				return nil, errs.API(429, "Rate limited: "+message+" (try again later, recommended wait: 15+ minutes)")
 			}
 			return nil, errs.API(0, "Twitter API returned errors: "+message)
@@ -291,9 +377,121 @@ func (c *Client) api(rawURL, method string, body map[string]any) (result map[str
 	}
 }
 
+func isReadOnlyRequest(method, operation string) bool {
+	if method == http.MethodGet {
+		return true
+	}
+	if method == http.MethodPost {
+		_, ok := readOnlyPostOperations[operation]
+		return ok
+	}
+	return false
+}
+
+func isTransientTransportError(err error, ctx context.Context) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNABORTED) {
+		return true
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	if msg == "eof" || strings.HasSuffix(msg, ": eof") {
+		return true
+	}
+	for _, marker := range []string{
+		"unexpected eof",
+		"connection reset",
+		"broken pipe",
+		"use of closed network connection",
+		"goaway",
+		"stream error:",
+		"server closed idle connection",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) waitContext(d time.Duration) bool {
+	ctx := c.context()
+	if ctx.Err() != nil {
+		return false
+	}
+	if c.customSleep {
+		c.sleep(d)
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
+}
+
+func (c *Client) resetDefaultTransport() {
+	if c.customHTTP {
+		return
+	}
+	if transport, nerr := newTransport(); nerr == nil {
+		c.http = transport
+	}
+}
+
+func classifyGraphQLErrors(rawErrors []any) (code int, message string, hasCode88, hasGate, hasAuthBlock, hasRate348 bool) {
+	for i, raw := range rawErrors {
+		item, _ := raw.(map[string]any)
+		msg := jsonx.String(item["message"])
+		c := jsonx.Int(item["code"], 0)
+		if c == 0 {
+			c = jsonx.Int(jsonx.Get(item, "extensions", "code"), 0)
+		}
+		if i == 0 {
+			message = msg
+			code = c
+		}
+		if c == 88 {
+			hasCode88 = true
+		}
+		if isOperationGateError(msg) {
+			if !hasGate && msg != "" {
+				message = msg
+				code = c
+			}
+			hasGate = true
+		}
+		if isAccountAuthBlockedError(c, msg) {
+			hasAuthBlock = true
+		}
+		if c == 348 || c == 349 {
+			hasRate348 = true
+		}
+	}
+	if message == "" {
+		message = "Unknown error"
+	}
+	return code, message, hasCode88, hasGate, hasAuthBlock, hasRate348
+}
+
 func isOperationGateError(message string) bool {
 	return strings.Contains(message, "DenySuspendedUsers") ||
-		strings.Contains(message, "ProductDisabled: Closed gate stopped execution of the pipeline")
+		strings.Contains(message, "ProductDisabled")
 }
 
 func isAccountAuthBlockedError(code int, message string) bool {
@@ -303,11 +501,14 @@ func isAccountAuthBlockedError(code int, message string) bool {
 	return strings.Contains(strings.ToLower(message), "account is suspended")
 }
 
-func (c *Client) switchAccount(operation, kind string, until float64, block bool, switches *int, maxSwitches int) bool {
-	if c.pool == nil || c.current == nil || *switches >= maxSwitches {
+func (c *Client) switchAccount(operation, kind string, until float64, block bool, tried map[string]bool) bool {
+	if c.pool == nil || c.current == nil {
 		return false
 	}
 	current := *c.current
+	if tried != nil {
+		tried[current.Label] = true
+	}
 	var err error
 	if block {
 		err = c.pool.BlockAuth(current, until)
@@ -318,12 +519,17 @@ func (c *Client) switchAccount(operation, kind string, until float64, block bool
 		log.Printf("account state update failed: %s", err)
 		return false
 	}
-	next, err := c.pool.Acquire(operation)
-	if err != nil || next == nil || next.Label == current.Label {
+	if tried != nil && len(tried) >= len(c.pool.Accounts) {
 		return false
 	}
+	next, err := c.pool.AcquireAt(operation, c.now(), tried)
+	if err != nil || next == nil || next.Label == current.Label || (tried != nil && tried[next.Label]) {
+		return false
+	}
+	if tried != nil {
+		tried[next.Label] = true
+	}
 	c.use(next)
-	*switches++
 	log.Printf("Switched to account %s after %s on %s", next.Label, kind, operation)
 	return true
 }
