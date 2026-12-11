@@ -3,12 +3,15 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	http "github.com/bogdanfinn/fhttp"
 	"github.com/yoyooyooo/twitter-use/internal/client"
 	"github.com/yoyooyooo/twitter-use/internal/model"
 )
@@ -84,16 +87,23 @@ func TestMCPToolSurfaceAndSkill(t *testing.T) {
 
 	initRes, _ := replies[0]["result"].(map[string]any)
 	serverInfo, _ := initRes["serverInfo"].(map[string]any)
-	if gotVer, _ := serverInfo["version"].(string); gotVer != "0.1.7" {
-		t.Fatalf("serverInfo.version = %q, want 0.1.7", gotVer)
+	if gotVer, _ := serverInfo["version"].(string); gotVer != "0.1.8" {
+		t.Fatalf("serverInfo.version = %q, want 0.1.8", gotVer)
+	}
+	instructions, _ := initRes["instructions"].(string)
+	if !strings.Contains(instructions, "no separate 'feed' tool") || !strings.Contains(instructions, "type/tab/feed") {
+		t.Fatalf("instructions missing home/feed discovery hint: %q", instructions)
 	}
 
 	var tweetTool map[string]any
+	var homeTool map[string]any
 	for _, item := range rawTools {
 		tool, _ := item.(map[string]any)
 		if tool["name"] == "tweet" {
 			tweetTool = tool
-			break
+		}
+		if tool["name"] == "home" {
+			homeTool = tool
 		}
 	}
 	if tweetTool == nil {
@@ -103,6 +113,20 @@ func TestMCPToolSurfaceAndSkill(t *testing.T) {
 	props, _ := schema["properties"].(map[string]any)
 	if _, ok := props["compact"]; !ok {
 		t.Fatalf("tweet tool inputSchema missing compact property: %#v", props)
+	}
+	if homeTool == nil {
+		t.Fatal("home tool missing")
+	}
+	homeDesc, _ := homeTool["description"].(string)
+	if !strings.Contains(homeDesc, "feed") || !strings.Contains(homeDesc, "tab") {
+		t.Fatalf("home tool description missing feed/tab clarity: %q", homeDesc)
+	}
+	homeSchema, _ := homeTool["inputSchema"].(map[string]any)
+	homeProps, _ := homeSchema["properties"].(map[string]any)
+	for _, alias := range []string{"type", "tab", "feed"} {
+		if _, ok := homeProps[alias]; !ok {
+			t.Fatalf("home tool inputSchema missing %q property: %#v", alias, homeProps)
+		}
 	}
 }
 
@@ -207,5 +231,174 @@ func TestThreadEmitsCompactEnvelopeEvenWithoutJSONFlag(t *testing.T) {
 	replies, _ := data["replies"].([]any)
 	if len(ancestors) != 1 || len(replies) != 1 {
 		t.Fatalf("expected 1 ancestor and 1 reply, got %d / %d", len(ancestors), len(replies))
+	}
+}
+
+type funcDoer func(*http.Request) (*http.Response, error)
+
+func (f funcDoer) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestMCPHomeTabAndFeedAliasesAndConflictValidation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TWITTER_AUTH_TOKEN", "")
+	t.Setenv("TWITTER_CT0", "")
+	t.Setenv("TWITTER_ACCOUNTS_FILE", "")
+	if err := os.MkdirAll(filepath.Join(home, ".twitter-use"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"version":1,"accounts":[{"alias":"main","primary":true,"auth_token":"alpha","ct0":"ct0a"}]}`)
+	if err := os.WriteFile(filepath.Join(home, ".twitter-use", "accounts.json"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calledPaths []string
+	prevOpts := testClientOptions
+	testClientOptions = []client.Option{
+		client.WithoutTransaction(),
+		client.WithSleep(func(time.Duration) {}),
+		client.WithHTTP(funcDoer(func(req *http.Request) (*http.Response, error) {
+			calledPaths = append(calledPaths, req.URL.Path)
+			respBody := `{"data":{"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+				`{"entryId":"tweet-1","content":{"itemContent":{"tweet_results":{"result":{"rest_id":"1","core":{"user_results":{"result":{"rest_id":"9","core":{"screen_name":"ada","name":"Ada"}}}},"legacy":{"full_text":"hi"}}}}}}` +
+				`]}]}}}}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(respBody)), Header: http.Header{}, Request: req}, nil
+		})),
+	}
+	defer func() { testClientOptions = prevOpts }()
+
+	replies := runMCPSession(t, nil,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"home","arguments":{"max":1}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"home","arguments":{"tab":" following ","max":1}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"home","arguments":{"feed":"for-you","max":1}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"home","arguments":{"type":"following","tab":"following","feed":" following ","max":1}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"home","arguments":{"type":"for-you","tab":"following"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"home","arguments":{"tab":"for-you","feed":"following"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"home","arguments":{"tab":"trending"}}}`,
+	)
+	if len(replies) != 7 {
+		t.Fatalf("expected 7 replies, got %d", len(replies))
+	}
+	for i := 0; i < 4; i++ {
+		res, _ := replies[i]["result"].(map[string]any)
+		if res["isError"] == true {
+			t.Fatalf("reply %d unexpectedly errored: %#v", i+1, res)
+		}
+	}
+	if len(calledPaths) != 4 ||
+		!strings.Contains(calledPaths[0], "/HomeTimeline") ||
+		!strings.Contains(calledPaths[1], "/HomeLatestTimeline") ||
+		!strings.Contains(calledPaths[2], "/HomeTimeline") ||
+		!strings.Contains(calledPaths[3], "/HomeLatestTimeline") {
+		t.Fatalf("unexpected GraphQL endpoints for home calls: %v", calledPaths)
+	}
+
+	for idx, wantMsg := range map[int]string{
+		4: "conflicting home feed parameters",
+		5: "conflicting home feed parameters",
+		6: "tab must be one of: for-you, following",
+	} {
+		res, _ := replies[idx]["result"].(map[string]any)
+		if res["isError"] != true {
+			t.Fatalf("reply %d expected isError=true, got %#v", idx+1, res)
+		}
+		content, _ := res["content"].([]any)
+		first, _ := content[0].(map[string]any)
+		text, _ := first["text"].(string)
+		var errEnv struct {
+			OK    bool `json:"ok"`
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(text), &errEnv); err != nil {
+			t.Fatalf("reply %d invalid error JSON %q: %v", idx+1, text, err)
+		}
+		if errEnv.Error.Code != "invalid_input" || !strings.Contains(errEnv.Error.Message, wantMsg) {
+			t.Fatalf("reply %d got code=%q msg=%q, want invalid_input containing %q", idx+1, errEnv.Error.Code, errEnv.Error.Message, wantMsg)
+		}
+	}
+}
+
+func TestMCPSearchPoolFailoverVsExplicitAs(t *testing.T) {
+	dir := t.TempDir()
+	accFile := filepath.Join(dir, "accounts.json")
+	stateFile := filepath.Join(dir, "account_pool.json")
+	t.Setenv("TWITTER_ACCOUNTS_FILE", accFile)
+	t.Setenv("TWITTER_ACCOUNT_STATE", stateFile)
+	t.Setenv("TWITTER_AUTH_TOKEN", "")
+	t.Setenv("TWITTER_CT0", "")
+
+	rosterJSON := `{
+	  "version": 1,
+	  "accounts": [
+	    {"alias": "main", "primary": true, "pool": false, "auth_token": "tok_main", "ct0": "ct_main"},
+	    {"alias": "gated1", "auth_token": "tok_g1", "ct0": "ct_g1"},
+	    {"alias": "gated2", "auth_token": "tok_g2", "ct0": "ct_g2"},
+	    {"alias": "jackie", "auth_token": "tok_ok", "ct0": "ct_ok"}
+	  ]
+	}`
+	if err := os.WriteFile(accFile, []byte(rosterJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var explicitCalls int
+	prevOpts := testClientOptions
+	testClientOptions = []client.Option{
+		client.WithoutTransaction(),
+		client.WithSleep(func(time.Duration) {}),
+		client.WithHTTP(funcDoer(func(req *http.Request) (*http.Response, error) {
+			cookie := req.Header.Get("Cookie")
+			if strings.Contains(cookie, "auth_token=tok_ok;") {
+				okBody := `{"data":{"search_by_raw_query":{"search_timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+					`{"entryId":"tweet-88","content":{"itemContent":{"tweet_results":{"result":{"rest_id":"88","core":{"user_results":{"result":{"rest_id":"9","core":{"screen_name":"jackieyoyoo","name":"Jackie"}}}},"legacy":{"full_text":"healthy pool hit"}}}}}}` +
+					`]}]}}}}}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(okBody)), Header: http.Header{}, Request: req}, nil
+			}
+			if strings.Contains(cookie, "auth_token=tok_g1;") {
+				explicitCalls++
+			}
+			gateBody := `{"errors":[{"code":37,"message":"InvalidArgument: ProductDisabled: Closed gate stopped execution of the pipeline (TopTabSrpDenySuspendedUsers)"}]}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(gateBody)), Header: http.Header{}, Request: req}, nil
+		})),
+	}
+	defer func() { testClientOptions = prevOpts }()
+
+	replies := runMCPSession(t, nil,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"golang","max":1}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"query":"golang","max":1,"as":"gated1"}}}`,
+	)
+	if len(replies) != 2 {
+		t.Fatalf("expected 2 replies, got %d", len(replies))
+	}
+
+	// Call 1 (automatic pool): transparent failover across gated1 & gated2 -> succeeds on jackie.
+	res1, _ := replies[0]["result"].(map[string]any)
+	if res1["isError"] == true {
+		t.Fatalf("automatic pool search leaked error: %#v", res1)
+	}
+	content1, _ := res1["content"].([]any)
+	first1, _ := content1[0].(map[string]any)
+	text1, _ := first1["text"].(string)
+	if !strings.Contains(text1, `"id":"88"`) || !strings.Contains(text1, `"ok":true`) {
+		t.Fatalf("unexpected search success payload: %s", text1)
+	}
+
+	// Call 2 (explicit as="gated1"): no failover, returns error cleanly.
+	res2, _ := replies[1]["result"].(map[string]any)
+	if res2["isError"] != true {
+		t.Fatalf("explicit as=gated1 should not failover, got %#v", res2)
+	}
+	content2, _ := res2["content"].([]any)
+	first2, _ := content2[0].(map[string]any)
+	text2, _ := first2["text"].(string)
+	if !strings.Contains(text2, "TopTabSrpDenySuspendedUsers") {
+		t.Fatalf("expected search gate error for explicit as, got %s", text2)
+	}
+	// gated1 was tried once during automatic pool failover and once during explicit as="gated1".
+	if explicitCalls != 2 {
+		t.Fatalf("expected gated1 called twice total (1 pool + 1 explicit), got %d", explicitCalls)
 	}
 }

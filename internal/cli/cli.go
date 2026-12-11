@@ -31,6 +31,9 @@ func Execute() int {
 	return 0
 }
 
+// testClientOptions injects transport/clock hooks during package cli unit tests.
+var testClientOptions []client.Option
+
 type app struct {
 	json       bool
 	yaml       bool
@@ -96,6 +99,13 @@ func (a *app) open(cmd *cobra.Command, usePool bool) (*client.Client, config.Con
 		MaxRetries:     cfg.RateLimit.MaxRetries,
 		RetryBaseDelay: time.Duration(cfg.RateLimit.RetryBaseDelay * float64(time.Second)),
 	}
+	var opts []client.Option
+	if cmd != nil && cmd.Context() != nil {
+		opts = append(opts, client.WithContext(cmd.Context()))
+	}
+	if len(testClientOptions) > 0 {
+		opts = append(opts, testClientOptions...)
+	}
 	var roster *accounts.Roster
 	if a.as != "" || accounts.Configured() {
 		var err error
@@ -110,7 +120,7 @@ func (a *app) open(cmd *cobra.Command, usePool bool) (*client.Client, config.Con
 			return nil, cfg, err
 		}
 		log.Printf("Using requested account %s", accountName(account))
-		api, err := client.New(credentials(account), nil, rate)
+		api, err := client.New(credentials(account), nil, rate, opts...)
 		return api, cfg, err
 	}
 	if usePool && roster != nil {
@@ -119,19 +129,19 @@ func (a *app) open(cmd *cobra.Command, usePool bool) (*client.Client, config.Con
 			return nil, cfg, err
 		}
 		first := pool.Accounts[0]
-		api, err := client.New(credentials(first), pool, rate)
+		api, err := client.New(credentials(first), pool, rate, opts...)
 		return api, cfg, err
 	}
 	if !usePool {
 		if session, ok := auth.FromEnv(); ok {
 			log.Printf("Loaded cookies from environment variables")
-			api, err := client.New(session.Credentials(), nil, rate)
+			api, err := client.New(session.Credentials(), nil, rate, opts...)
 			return api, cfg, err
 		}
 		if roster != nil {
 			if primary := roster.Primary(); primary != nil {
 				log.Printf("Using primary account %s", accountName(*primary))
-				api, err := client.New(credentials(*primary), nil, rate)
+				api, err := client.New(credentials(*primary), nil, rate, opts...)
 				return api, cfg, err
 			}
 		}
@@ -140,7 +150,7 @@ func (a *app) open(cmd *cobra.Command, usePool bool) (*client.Client, config.Con
 	if err != nil {
 		return nil, cfg, err
 	}
-	api, err := client.New(session.Credentials(), nil, rate)
+	api, err := client.New(session.Credentials(), nil, rate, opts...)
 	return api, cfg, err
 }
 

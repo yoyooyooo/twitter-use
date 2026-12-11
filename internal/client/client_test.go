@@ -1,13 +1,20 @@
 package client
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -426,4 +433,424 @@ func TestRetryQueryRecoversPastLaggingOpenAPIToScannedProBundleInOneCall(t *test
 
 func clientFromRT(rt mockRoundTripper) Doer {
 	return &http.Client{Transport: rt}
+}
+
+type doerFunc func(*http.Request) (*http.Response, error)
+
+func (f doerFunc) Do(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func homeResponseBody(tweetID, text string) string {
+	return `{"data":{"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+		`{"entryId":"tweet-` + tweetID + `","content":{"itemContent":{"tweet_results":{"result":{"rest_id":"` + tweetID + `","core":{"user_results":{"result":{"rest_id":"9","core":{"screen_name":"ada","name":"Ada"}}}},"legacy":{"full_text":"` + text + `"}}}}}}` +
+		`]}]}}}}`
+}
+
+func searchResponseBody(tweetID, text string) string {
+	return `{"data":{"search_by_raw_query":{"search_timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+		`{"entryId":"tweet-` + tweetID + `","content":{"itemContent":{"tweet_results":{"result":{"rest_id":"` + tweetID + `","core":{"user_results":{"result":{"rest_id":"9","core":{"screen_name":"jackieyoyoo","name":"Jackie"}}}},"legacy":{"full_text":"` + text + `"}}}}}}` +
+		`]}]}}}}}`
+}
+
+func TestReadOnlyGetRetriesOnceOnTransientEOFAndUnexpectedEOF(t *testing.T) {
+	for _, transientErr := range []error{
+		&url.Error{Op: "Get", URL: "https://x.com/i/api/graphql/abc/UserByScreenName", Err: io.EOF},
+		io.ErrUnexpectedEOF,
+		syscall.ECONNRESET,
+		net.ErrClosed,
+		errors.New("http2: server sent GOAWAY and closed the connection"),
+	} {
+		var calls int
+		var sleeps []time.Duration
+		doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return nil, transientErr
+			}
+			body := `{"data":{"user":{"result":{"__typename":"User","rest_id":"9","core":{"screen_name":"ada","name":"Ada"},"legacy":{"followers_count":10,"friends_count":5,"statuses_count":3}}}}}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: req}, nil
+		})
+		api, err := New(
+			Credentials{AuthToken: "alpha", CT0: "ct0a"},
+			nil,
+			Rate{},
+			WithHTTP(doer),
+			WithoutTransaction(),
+			WithSleep(func(d time.Duration) { sleeps = append(sleeps, d) }),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile, err := api.User("ada")
+		if err != nil {
+			t.Fatalf("User GET failed for %v: %v", transientErr, err)
+		}
+		if calls != 2 || profile.ScreenName != "ada" {
+			t.Fatalf("calls=%d profile=%#v for %v", calls, profile, transientErr)
+		}
+		if len(sleeps) != 1 || sleeps[0] < 150*time.Millisecond || sleeps[0] > 200*time.Millisecond {
+			t.Fatalf("expected single 150-200ms retry backoff, got %v", sleeps)
+		}
+	}
+}
+
+func TestReadOnlyGraphQLPostRetriesOnceOnEOFWithIntactJSONBody(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+		call func(*Client) error
+	}{
+		{
+			name: "HomeTimeline",
+			want: "/HomeTimeline",
+			call: func(c *Client) error {
+				tweets, err := c.Home(1, false, "")
+				if err != nil {
+					return err
+				}
+				if len(tweets) != 1 || tweets[0].ID != "101" {
+					return fmt.Errorf("unexpected tweets: %#v", tweets)
+				}
+				return nil
+			},
+		},
+		{
+			name: "HomeLatestTimeline",
+			want: "/HomeLatestTimeline",
+			call: func(c *Client) error {
+				tweets, err := c.FollowingFeed(1, false, "")
+				if err != nil {
+					return err
+				}
+				if len(tweets) != 1 || tweets[0].ID != "101" {
+					return fmt.Errorf("unexpected tweets: %#v", tweets)
+				}
+				return nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies [][]byte
+			var contentTypes []string
+			doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+				if !strings.Contains(req.URL.Path, tc.want) {
+					t.Fatalf("unexpected path %s, want %s", req.URL.Path, tc.want)
+				}
+				raw, rerr := io.ReadAll(req.Body)
+				if rerr != nil {
+					t.Fatalf("read req.Body: %v", rerr)
+				}
+				_ = req.Body.Close()
+				bodies = append(bodies, raw)
+				contentTypes = append(contentTypes, req.Header.Get("Content-Type"))
+				if len(bodies) == 1 {
+					return nil, &url.Error{Op: "Post", URL: req.URL.String(), Err: io.EOF}
+				}
+				return &http.Response{
+					StatusCode: 200,
+					Body:       io.NopCloser(strings.NewReader(homeResponseBody("101", "hello home"))),
+					Header:     http.Header{},
+					Request:    req,
+				}, nil
+			})
+			api, err := New(
+				Credentials{AuthToken: "alpha", CT0: "ct0a"},
+				nil,
+				Rate{},
+				WithHTTP(doer),
+				WithoutTransaction(),
+				WithSleep(func(time.Duration) {}),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.call(api); err != nil {
+				t.Fatalf("%s failed after transient EOF: %v", tc.name, err)
+			}
+			if len(bodies) != 2 {
+				t.Fatalf("expected 2 attempts, got %d", len(bodies))
+			}
+			if len(bodies[0]) == 0 || !bytes.Equal(bodies[0], bodies[1]) {
+				t.Fatalf("attempt 2 body corrupted or empty: len1=%d len2=%d", len(bodies[0]), len(bodies[1]))
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(bodies[1], &payload); err != nil || payload["queryId"] == nil || payload["variables"] == nil {
+				t.Fatalf("attempt 2 body is not intact GraphQL JSON: %s (%v)", string(bodies[1]), err)
+			}
+			if contentTypes[0] != "application/json" || contentTypes[1] != "application/json" {
+				t.Fatalf("unexpected Content-Type headers across retries: %v", contentTypes)
+			}
+		})
+	}
+}
+
+func TestWriteMutationPostsDoNotRetryOnEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(*Client) error
+	}{
+		{"Like/FavoriteTweet", func(c *Client) error { return c.Like("12345") }},
+		{"Unlike/UnfavoriteTweet", func(c *Client) error { return c.Unlike("12345") }},
+		{"Retweet/CreateRetweet", func(c *Client) error { return c.Retweet("12345") }},
+		{"Bookmark/CreateBookmark", func(c *Client) error { return c.Bookmark("12345") }},
+		{"Follow/friendships", func(c *Client) error { return c.Follow("98765") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				return nil, &url.Error{Op: "Post", URL: req.URL.String(), Err: io.EOF}
+			})
+			api, err := New(
+				Credentials{AuthToken: "alpha", CT0: "ct0a"},
+				nil,
+				Rate{},
+				WithHTTP(doer),
+				WithoutTransaction(),
+				WithSleep(func(time.Duration) {}),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.call(api); err == nil {
+				t.Fatalf("%s expected EOF error, got nil", tc.name)
+			}
+			if calls != 1 {
+				t.Fatalf("%s made %d HTTP calls on EOF, want strictly 1 (no write retry)", tc.name, calls)
+			}
+		})
+	}
+}
+
+func TestTransportRetryBoundsNonTransientSecondEOFAndCanceledContext(t *testing.T) {
+	t.Run("non-transient error stops after 1 attempt", func(t *testing.T) {
+		calls := 0
+		doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			return nil, errors.New("x509: certificate signed by unknown authority")
+		})
+		api, err := New(Credentials{AuthToken: "alpha", CT0: "ct0a"}, nil, Rate{}, WithHTTP(doer), WithoutTransaction(), WithSleep(func(time.Duration) {}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := api.Home(1, false, ""); err == nil || calls != 1 {
+			t.Fatalf("expected 1 call and error, got calls=%d err=%v", calls, err)
+		}
+	})
+
+	t.Run("second consecutive EOF stops after 2 attempts", func(t *testing.T) {
+		calls := 0
+		doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			return nil, io.EOF
+		})
+		api, err := New(Credentials{AuthToken: "alpha", CT0: "ct0a"}, nil, Rate{}, WithHTTP(doer), WithoutTransaction(), WithSleep(func(time.Duration) {}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := api.Home(1, false, ""); err == nil || calls != 2 {
+			t.Fatalf("expected 2 total attempts on double EOF, got calls=%d err=%v", calls, err)
+		}
+	})
+
+	t.Run("canceled context does not retry on EOF", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			cancel()
+			return nil, io.EOF
+		})
+		api, err := New(
+			Credentials{AuthToken: "alpha", CT0: "ct0a"},
+			nil,
+			Rate{},
+			WithContext(ctx),
+			WithHTTP(doer),
+			WithoutTransaction(),
+			WithSleep(func(time.Duration) {}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := api.Home(1, false, ""); err == nil || calls != 1 {
+			t.Fatalf("expected 1 call with canceled context, got calls=%d err=%v", calls, err)
+		}
+	})
+
+	t.Run("pre-canceled context does not retry on EOF", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		calls := 0
+		doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			return nil, io.EOF
+		})
+		api, err := New(
+			Credentials{AuthToken: "alpha", CT0: "ct0a"},
+			nil,
+			Rate{},
+			WithContext(ctx),
+			WithHTTP(doer),
+			WithoutTransaction(),
+			WithSleep(func(time.Duration) {}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := api.Home(1, false, ""); err == nil || calls != 1 {
+			t.Fatalf("expected 1 call with pre-canceled context, got calls=%d err=%v", calls, err)
+		}
+	})
+}
+
+func TestSearchPoolFailoverAcrossFourGatedAccountsToHealthyAccount(t *testing.T) {
+	list, err := accounts.ParseAccounts("gated1 ct1\ngated2 ct2\ngated3 ct3\ngated4 ct4\nhealthy ct5\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	pool, err := accounts.New(list, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixedNow := time.Date(2026, 12, 10, 15, 3, 0, 0, time.UTC)
+	var seenCookies []string
+	doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+		cookie := req.Header.Get("Cookie")
+		seenCookies = append(seenCookies, cookie)
+		if strings.Contains(cookie, "auth_token=healthy;") {
+			return &http.Response{
+				StatusCode: 200,
+				Body:       io.NopCloser(strings.NewReader(searchResponseBody("777", "pool failover ok"))),
+				Header:     http.Header{},
+				Request:    req,
+			}, nil
+		}
+		gateErr := `{"errors":[{"code":37,"message":"InvalidArgument: ProductDisabled: Closed gate stopped execution of the pipeline (TopTabSrpDenySuspendedUsers)"}]}`
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader(gateErr)),
+			Header:     http.Header{},
+			Request:    req,
+		}, nil
+	})
+	api, err := New(
+		Credentials{AuthToken: list[0].AuthToken, CT0: list[0].CT0},
+		pool,
+		Rate{},
+		WithHTTP(doer),
+		WithNow(func() time.Time { return fixedNow }),
+		WithoutTransaction(),
+		WithSleep(func(time.Duration) {}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tweets, err := api.Search("golang", 1, "Top", "")
+	if err != nil {
+		t.Fatalf("Search expected transparent failover to healthy pooled account, got error: %v", err)
+	}
+	if len(tweets) != 1 || tweets[0].ID != "777" || len(seenCookies) != 5 {
+		t.Fatalf("unexpected search results=%#v attempts=%d", tweets, len(seenCookies))
+	}
+
+	// Verify all 4 gated accounts have 24h SearchTimeline cooldown recorded, leaving only healthy eligible for SearchTimeline.
+	verifyPool, err := accounts.New(list, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excluded := map[string]bool{list[4].Label: true}
+	stillUncooled, err := verifyPool.AcquireAt("SearchTimeline", fixedNow.Add(12*time.Hour), excluded)
+	if err != nil || stillUncooled != nil {
+		t.Fatalf("expected all 4 gated accounts to remain cooled on SearchTimeline at +12h, got %#v (%v)", stillUncooled, err)
+	}
+	nextPick, err := verifyPool.AcquireAt("SearchTimeline", fixedNow.Add(12*time.Hour), nil)
+	if err != nil || nextPick == nil || nextPick.Label != list[4].Label {
+		t.Fatalf("expected healthy account to be picked on subsequent SearchTimeline, got %#v (%v)", nextPick, err)
+	}
+}
+
+func TestSearchExplicitSingleAccountDoesNotFailoverOnGateError(t *testing.T) {
+	calls := 0
+	doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		gateErr := `{"errors":[{"code":37,"message":"InvalidArgument: ProductDisabled: Closed gate stopped execution of the pipeline (TopTabSrpDenySuspendedUsers)"}]}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(gateErr)), Header: http.Header{}, Request: req}, nil
+	})
+	// nil pool models explicit --as / as="gated_acct" selection.
+	api, err := New(
+		Credentials{AuthToken: "gated_acct", CT0: "ct0g"},
+		nil,
+		Rate{},
+		WithHTTP(doer),
+		WithoutTransaction(),
+		WithSleep(func(time.Duration) {}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.Search("golang", 1, "Top", "")
+	if err == nil || !strings.Contains(err.Error(), "TopTabSrpDenySuspendedUsers") {
+		t.Fatalf("expected search gate error on explicit account, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected strictly 1 attempt with nil pool (explicit as), got %d", calls)
+	}
+}
+
+func TestSearchAllPooledAccountsGatedTriesEachAtMostOnceAndCoolsEveryAccount(t *testing.T) {
+	list, err := accounts.ParseAccounts("gated1 ct1\ngated2 ct2\ngated3 ct3\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	pool, err := accounts.New(list, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixedNow := time.Date(2026, 12, 10, 15, 3, 0, 0, time.UTC)
+	triedCookies := map[string]int{}
+	totalCalls := 0
+	doer := doerFunc(func(req *http.Request) (*http.Response, error) {
+		totalCalls++
+		triedCookies[req.Header.Get("Cookie")]++
+		gateErr := `{"errors":[{"code":37,"message":"InvalidArgument: ProductDisabled: Closed gate stopped execution of the pipeline (TopTabSrpDenySuspendedUsers)"}]}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(gateErr)), Header: http.Header{}, Request: req}, nil
+	})
+	api, err := New(
+		Credentials{AuthToken: list[0].AuthToken, CT0: list[0].CT0},
+		pool,
+		Rate{},
+		WithHTTP(doer),
+		WithNow(func() time.Time { return fixedNow }),
+		WithoutTransaction(),
+		WithSleep(func(time.Duration) {}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.Search("golang", 1, "Top", "")
+	if err == nil || !strings.Contains(err.Error(), "TopTabSrpDenySuspendedUsers") {
+		t.Fatalf("expected clean gate error after exhausting pool, got %v", err)
+	}
+	if totalCalls != 3 || len(triedCookies) != 3 {
+		t.Fatalf("expected each of 3 pooled accounts tried once, got total=%d byCookie=%v", totalCalls, triedCookies)
+	}
+	for cookie, count := range triedCookies {
+		if count != 1 {
+			t.Fatalf("account %q tried %d times, want 1", cookie, count)
+		}
+	}
+
+	// Every account (including the final 3rd account) must now be cooled on SearchTimeline.
+	verifyPool, err := accounts.New(list, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := verifyPool.AcquireAt("SearchTimeline", fixedNow.Add(time.Hour), nil)
+	if err != nil || remaining != nil {
+		t.Fatalf("expected all 3 accounts (including last tried) to be cooled on SearchTimeline, got %#v (%v)", remaining, err)
+	}
 }

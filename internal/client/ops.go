@@ -287,7 +287,7 @@ func (c *Client) UploadImage(path string) (string, error) {
 }
 
 func (c *Client) form(endpoint string, values url.Values) (map[string]any, error) {
-	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(values.Encode()))
+	req, err := http.NewRequestWithContext(c.context(), http.MethodPost, endpoint, strings.NewReader(values.Encode()))
 	if err != nil {
 		return nil, err
 	}

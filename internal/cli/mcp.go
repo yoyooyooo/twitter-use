@@ -22,11 +22,11 @@ import (
 )
 
 // Version is reported in MCP serverInfo.
-const Version = "0.1.7"
+const Version = "0.1.8"
 
 const mcpInstructions = "Read and act on X (Twitter) with public reads separated from the primary identity. " +
 	"Public reads (search, tweet, article, and user/posts/followers/following/likes when screen_name is set) rotate pooled accounts automatically; do not switch accounts manually. " +
-	"Identity operations (whoami, home, bookmarks, bookmark_folders, user/posts/followers/following/likes without screen_name, and reversible writes like/unlike/bookmark/unbookmark/retweet/unretweet/follow/unfollow) stay on the primary account; omit 'as' for normal use and pass 'as' only to pin a specific alias or 12-hex label for one call. " +
+	"Identity operations (whoami, home [the home feed timeline: 'for-you' or 'following' via type/tab/feed; there is no separate 'feed' tool], bookmarks, bookmark_folders, user/posts/followers/following/likes without screen_name, and reversible writes like/unlike/bookmark/unbookmark/retweet/unretweet/follow/unfollow) stay on the primary account; omit 'as' for normal use and pass 'as' only to pin a specific alias or 12-hex label for one call. " +
 	"Pagination uses max (1..500, default 50) and cursor (from pagination.nextCursor). There are no tools to post, reply, quote, or delete."
 
 func addMCP(root *cobra.Command, a *app) {
@@ -154,20 +154,22 @@ func (r *mcpRunner) tools() []mcp.Tool {
 			Description: "Show the current identity account used for home, bookmarks, and writes.",
 			InputSchema: objectSchema(map[string]any{"as": asProp}, nil),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				as := ar.optString("as")
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, false, []string{"whoami"})
+				return r.run(ctx, as, false, []string{"whoami"})
 			},
 		},
 		{
 			Name:        "home",
-			Description: "Read the home timeline ('for-you' or 'following') for the current identity.",
+			Description: "Read the home feed timeline ('for-you' or 'following') for the current identity (use this tool for home/feed requests; accepts 'type', 'tab', or 'feed').",
 			InputSchema: objectSchema(map[string]any{
-				"type":    map[string]any{"type": "string", "enum": []string{"for-you", "following"}, "description": "Timeline feed: 'for-you' (default) or 'following'."},
+				"type":    map[string]any{"type": "string", "enum": []string{"for-you", "following"}, "description": "Home feed tab: 'for-you' (default) or 'following'."},
+				"tab":     map[string]any{"type": "string", "enum": []string{"for-you", "following"}, "description": "Alias for 'type': 'for-you' (default) or 'following'."},
+				"feed":    map[string]any{"type": "string", "enum": []string{"for-you", "following"}, "description": "Alias for 'type': 'for-you' (default) or 'following'."},
 				"max":     maxProp,
 				"cursor":  cursorProp,
 				"since":   sinceProp,
@@ -176,9 +178,9 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":      asProp,
 			}, nil),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
-				feedType := ar.optEnum("type", []string{"for-you", "following"})
+				feedType := resolveHomeFeedType(ar)
 				cmdArgs := ar.pageArgs("home", true)
 				if feedType != "" {
 					cmdArgs = append(cmdArgs, "--type="+feedType)
@@ -188,7 +190,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, compact, cmdArgs)
+				return r.run(ctx, as, compact, cmdArgs)
 			},
 		},
 		{
@@ -203,7 +205,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":      asProp,
 			}, nil),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				cmdArgs := ar.pageArgs("bookmarks", true)
 				compact := ar.optBool("compact")
@@ -211,7 +213,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, compact, cmdArgs)
+				return r.run(ctx, as, compact, cmdArgs)
 			},
 		},
 		{
@@ -226,7 +228,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":        asProp,
 			}, nil),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				folderID := strings.TrimSpace(ar.optString("folder_id"))
 				cmdArgs := []string{"bookmarks", "folders"}
@@ -238,7 +240,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, false, cmdArgs)
+				return r.run(ctx, as, false, cmdArgs)
 			},
 		},
 		{
@@ -262,7 +264,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":           asProp,
 			}, nil),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				query := ar.optString("query")
 				product := ar.optEnum("product", []string{"Top", "Latest", "Photos", "Videos"})
@@ -306,7 +308,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, compact, cmdArgs)
+				return r.run(ctx, as, compact, cmdArgs)
 			},
 		},
 		{
@@ -323,7 +325,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":      asProp,
 			}, []string{"id"}),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				id := ar.reqString("id")
 				ranking := ar.optEnum("ranking", []string{"Relevance", "Recency"})
@@ -337,7 +339,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, compact, cmdArgs)
+				return r.run(ctx, as, compact, cmdArgs)
 			},
 		},
 		{
@@ -349,7 +351,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":       asProp,
 			}, []string{"id"}),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				id := ar.reqString("id")
 				md := ar.optBool("markdown")
@@ -362,7 +364,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 					cmdArgs = append(cmdArgs, "--markdown")
 				}
 				cmdArgs = append(cmdArgs, "--", id)
-				return r.run(as, false, cmdArgs)
+				return r.run(ctx, as, false, cmdArgs)
 			},
 		},
 		{
@@ -373,7 +375,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":          asProp,
 			}, nil),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				screen := strings.TrimSpace(ar.optString("screen_name"))
 				as := ar.optString("as")
@@ -384,7 +386,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				if screen != "" {
 					cmdArgs = append(cmdArgs, "--", screen)
 				}
-				return r.run(as, false, cmdArgs)
+				return r.run(ctx, as, false, cmdArgs)
 			},
 		},
 		{
@@ -401,7 +403,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":           asProp,
 			}, nil),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				screen := strings.TrimSpace(ar.optString("screen_name"))
 				withReplies := ar.optBool("with_replies")
@@ -417,7 +419,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, compact, cmdArgs)
+				return r.run(ctx, as, compact, cmdArgs)
 			},
 		},
 		{
@@ -433,7 +435,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				"as":          asProp,
 			}, nil),
 			Annotations: readOnlyAnnotations(true),
-			Handler: func(_ context.Context, args map[string]any) mcp.Result {
+			Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 				ar := newArgReader(args)
 				screen := strings.TrimSpace(ar.optString("screen_name"))
 				cmdArgs := ar.pageArgs("likes", true)
@@ -445,7 +447,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				if err := ar.finish(); err != nil {
 					return errorResult(err)
 				}
-				return r.run(as, compact, cmdArgs)
+				return r.run(ctx, as, compact, cmdArgs)
 			},
 		},
 		r.relationTool("followers", "List followers of an account. Omit screen_name for the current identity; set screen_name to read via the public pool.", screenProp, maxProp, cursorProp, asProp),
@@ -472,7 +474,7 @@ func (r *mcpRunner) relationTool(name, desc string, screenProp, maxProp, cursorP
 			"as":          asProp,
 		}, nil),
 		Annotations: readOnlyAnnotations(true),
-		Handler: func(_ context.Context, args map[string]any) mcp.Result {
+		Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 			ar := newArgReader(args)
 			screen := strings.TrimSpace(ar.optString("screen_name"))
 			cmdArgs := ar.pageArgs(name, false)
@@ -483,7 +485,7 @@ func (r *mcpRunner) relationTool(name, desc string, screenProp, maxProp, cursorP
 			if err := ar.finish(); err != nil {
 				return errorResult(err)
 			}
-			return r.run(as, false, cmdArgs)
+			return r.run(ctx, as, false, cmdArgs)
 		},
 	}
 }
@@ -497,14 +499,14 @@ func (r *mcpRunner) postWriteTool(name, desc string, postIDProp, asProp map[stri
 			"as": asProp,
 		}, []string{"id"}),
 		Annotations: writeAnnotations(),
-		Handler: func(_ context.Context, args map[string]any) mcp.Result {
+		Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 			ar := newArgReader(args)
 			id := ar.reqString("id")
 			as := ar.optString("as")
 			if err := ar.finish(); err != nil {
 				return errorResult(err)
 			}
-			return r.run(as, false, []string{name, "--", id})
+			return r.run(ctx, as, false, []string{name, "--", id})
 		},
 	}
 }
@@ -521,19 +523,73 @@ func (r *mcpRunner) userWriteTool(name, desc string, asProp map[string]any) mcp.
 			"as": asProp,
 		}, []string{"screen_name"}),
 		Annotations: writeAnnotations(),
-		Handler: func(_ context.Context, args map[string]any) mcp.Result {
+		Handler: func(ctx context.Context, args map[string]any) mcp.Result {
 			ar := newArgReader(args)
 			screen := strings.TrimSpace(ar.reqString("screen_name"))
 			as := ar.optString("as")
 			if err := ar.finish(); err != nil {
 				return errorResult(err)
 			}
-			return r.run(as, false, []string{name, "--", screen})
+			return r.run(ctx, as, false, []string{name, "--", screen})
 		},
 	}
 }
 
-func (r *mcpRunner) run(asOverride string, compact bool, subArgs []string) mcp.Result {
+func resolveHomeFeedType(ar *argReader) string {
+	type param struct {
+		key string
+		val string
+	}
+	candidates := []param{
+		{key: "type", val: strings.TrimSpace(ar.optString("type"))},
+		{key: "tab", val: strings.TrimSpace(ar.optString("tab"))},
+		{key: "feed", val: strings.TrimSpace(ar.optString("feed"))},
+	}
+	if ar.err != nil {
+		return ""
+	}
+	var provided []param
+	for _, c := range candidates {
+		if c.val != "" {
+			provided = append(provided, c)
+		}
+	}
+	if len(provided) >= 2 {
+		first := provided[0].val
+		conflict := false
+		for _, p := range provided[1:] {
+			if p.val != first {
+				conflict = true
+				break
+			}
+		}
+		if conflict {
+			parts := make([]string, 0, len(provided))
+			for _, p := range provided {
+				parts = append(parts, fmt.Sprintf("%s=%q", p.key, p.val))
+			}
+			ar.setErr(errs.Input(fmt.Sprintf("conflicting home feed parameters (%s); pass matching values or only one of type, tab, or feed", strings.Join(parts, ", "))))
+			return ""
+		}
+	}
+	resolvedKey := "type"
+	resolvedVal := "for-you"
+	if len(provided) > 0 {
+		resolvedKey = provided[0].key
+		resolvedVal = provided[0].val
+	}
+	allowed := []string{"for-you", "following"}
+	if !slices.Contains(allowed, resolvedVal) {
+		ar.setErr(errs.Input(fmt.Sprintf("%s must be one of: %s", resolvedKey, strings.Join(allowed, ", "))))
+		return ""
+	}
+	return resolvedVal
+}
+
+func (r *mcpRunner) run(ctx context.Context, asOverride string, compact bool, subArgs []string) mcp.Result {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	argv := []string{"--json"}
 	if compact {
 		argv = append(argv, "--compact")
@@ -559,7 +615,7 @@ func (r *mcpRunner) run(asOverride string, compact bool, subArgs []string) mcp.R
 	root.SetOut(&out)
 	root.SetErr(errSink)
 	root.SetArgs(argv)
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
 
 	text := strings.TrimSpace(out.String())
 	if err != nil {

@@ -34,7 +34,7 @@ Download the latest static binary. The script resolves the GitHub Release, check
 curl -fsSL https://raw.githubusercontent.com/yoyooyooo/twitter-use/main/install.sh | sh
 ```
 
-Pin a release with `sh -s -- v0.1.7`. `TWITTER_INSTALL_DIR` changes the destination. Supported files are `twitter-linux-amd64`, `twitter-linux-arm64`, `twitter-darwin-amd64`, and `twitter-darwin-arm64`.
+Pin a release with `sh -s -- v0.1.8`. `TWITTER_INSTALL_DIR` changes the destination. Supported files are `twitter-linux-amd64`, `twitter-linux-arm64`, `twitter-darwin-amd64`, and `twitter-darwin-arm64`.
 
 From a checkout, with Go 1.27.2 or newer:
 
@@ -107,7 +107,7 @@ Standard proxy environment values also accept `host:port`. Proxy credentials may
 
 Run `twitter skill` before the first command. It prints the account and pagination rules for this binary. For You is `twitter home`; the primary account is already selected, and `--as` is only an override.
 
-Run `twitter mcp` to expose the same read and reversible-write tools over stdio Model Context Protocol (JSON-RPC 2.0, newline-delimited or `Content-Length` framed). Logs stay on stderr, `bookmark_folders` exposes `bookmarks folders`, and `twitter://skill` serves the compiled-in guide.
+Run `twitter mcp` to expose the same read and reversible-write tools over stdio Model Context Protocol (JSON-RPC 2.0, newline-delimited or `Content-Length` framed). Logs stay on stderr, `home` reads the home feed (`for-you` or `following` via `type`, `tab`, or `feed`; there is no separate `feed` tool), `bookmark_folders` exposes `bookmarks folders`, and `twitter://skill` serves the compiled-in guide.
 
 ## Commands
 
