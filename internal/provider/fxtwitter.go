@@ -33,7 +33,7 @@ const FxTwitterEndpointEnv = "TWITTER_FXTWITTER_URL"
 const DefaultFxTwitterBaseURL = "https://api.fxtwitter.com"
 
 const (
-	fxDefaultUserAgent    = "twitter-use/0.1.9"
+	fxDefaultUserAgent    = "twitter-use/0.1.10"
 	fxTransientRetryDelay = 175 * time.Millisecond
 	fxServer5xxRetryDelay = 250 * time.Millisecond
 	fxPageDelay           = 60 * time.Millisecond
@@ -116,6 +116,13 @@ func (p *fxTwitterProvider) User(ctx context.Context, screenName string) (model.
 		return model.UserProfile{}, err
 	}
 	_, data, err := p.getJSON(ctx, "/2/profile/"+seg, nil)
+	if err != nil && !isEncodedIDSegment(seg) && (errs.Code(err) == "not_found" || errs.Code(err) == "api_error") {
+		// Probe the v1 profile route once on cold handle cache misses before failing.
+		if _, v1Data, v1Err := p.getJSON(ctx, "/"+seg, nil); v1Err == nil {
+			data = v1Data
+			err = nil
+		}
+	}
 	if err != nil {
 		return model.UserProfile{}, err
 	}
@@ -168,18 +175,31 @@ func (p *fxTwitterProvider) Posts(ctx context.Context, req PostsRequest) ([]mode
 	emptyPages := 0
 	attempts := 0
 	maxAttempts := int(math.Ceil(float64(count)/20)) + 2
+	resolvedIDFallback := false
 
 	for len(tweets) < count && attempts < maxAttempts {
 		attempts++
 		q := url.Values{}
 		q.Set("count", strconv.Itoa(clampInt(count-len(tweets)+5, 20, 100)))
-		if req.WithReplies {
-			q.Set("with_replies", "true")
-		}
+		// Always request FxTwitter's alternate with_replies upstream timeline
+		// (which uses UserRepliesTimeline rather than the guest UserTweets bucket
+		// that frequently returns HTTP 500) and filter replies locally when
+		// req.WithReplies is false.
+		q.Set("with_replies", "true")
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
 		statusCode, data, callErr := p.getJSON(ctx, "/2/profile/"+seg+"/statuses", q)
+		if callErr != nil && len(tweets) == 0 && !resolvedIDFallback && !isEncodedIDSegment(seg) &&
+			(errs.Code(callErr) == "not_found" || errs.Code(callErr) == "api_error") {
+			resolvedIDFallback = true
+			if prof, uErr := p.User(ctx, req.ScreenName); uErr == nil && prof.ID != "" {
+				if idSeg, sErr := profileSegment(prof.ID); sErr == nil {
+					seg = idSeg
+					statusCode, data, callErr = p.getJSON(ctx, "/2/profile/"+seg+"/statuses", q)
+				}
+			}
+		}
 		if callErr != nil {
 			if errs.Code(callErr) == "rate_limited" && len(tweets) > 0 {
 				stop = "rate_limited"
@@ -213,6 +233,10 @@ func (p *fxTwitterProvider) Posts(ctx context.Context, req PostsRequest) ([]mode
 				continue
 			}
 			if _, ok := seen[tweet.ID]; ok {
+				continue
+			}
+			if !req.WithReplies && tweet.InReplyToStatusID != "" && !tweet.IsRetweet {
+				skippedWindow++
 				continue
 			}
 			keep, bound := timeutil.Admit(tweet.CreatedAt, req.Since, req.Until)
@@ -461,6 +485,7 @@ func (p *fxTwitterProvider) relations(ctx context.Context, edge string, req Rela
 	emptyPages := 0
 	attempts := 0
 	maxAttempts := int(math.Ceil(float64(count)/20)) + 2
+	resolvedIDFallback := false
 
 	for len(users) < count && attempts < maxAttempts {
 		attempts++
@@ -470,6 +495,16 @@ func (p *fxTwitterProvider) relations(ctx context.Context, edge string, req Rela
 			q.Set("cursor", cursor)
 		}
 		statusCode, data, callErr := p.getJSON(ctx, "/2/profile/"+seg+"/"+edge, q)
+		if callErr != nil && len(users) == 0 && !resolvedIDFallback && !isEncodedIDSegment(seg) &&
+			(errs.Code(callErr) == "not_found" || errs.Code(callErr) == "api_error") {
+			resolvedIDFallback = true
+			if prof, uErr := p.User(ctx, req.ScreenName); uErr == nil && prof.ID != "" {
+				if idSeg, sErr := profileSegment(prof.ID); sErr == nil {
+					seg = idSeg
+					statusCode, data, callErr = p.getJSON(ctx, "/2/profile/"+seg+"/"+edge, q)
+				}
+			}
+		}
 		if callErr != nil {
 			if errs.Code(callErr) == "rate_limited" && len(users) > 0 {
 				stop = "rate_limited"
@@ -716,6 +751,11 @@ func profileSegment(raw string) (string, error) {
 		clean = "id:" + clean
 	}
 	return url.PathEscape(clean), nil
+}
+
+func isEncodedIDSegment(seg string) bool {
+	lower := strings.ToLower(seg)
+	return strings.HasPrefix(lower, "id:") || strings.HasPrefix(lower, "id%3a")
 }
 
 func isNumericID(s string) bool {
