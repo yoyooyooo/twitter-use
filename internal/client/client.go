@@ -118,14 +118,19 @@ func WithoutTransaction() Option { return func(c *Client) { c.tx = false } }
 
 // ProbeOptions extracts transport, delay, and clock overrides configured by
 // Option values without opening a network transport or fetching homepage scripts.
+// The returned sleep function is non-nil only when WithSleep was explicitly provided.
 func ProbeOptions(opts ...Option) (Doer, func(time.Duration), func() time.Time) {
-	probe := &Client{sleep: time.Sleep, now: time.Now}
+	probe := &Client{now: time.Now}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(probe)
 		}
 	}
-	return probe.http, probe.sleep, probe.now
+	var customSleep func(time.Duration)
+	if probe.customSleep {
+		customSleep = probe.sleep
+	}
+	return probe.http, customSleep, probe.now
 }
 
 // IsTransientTransportError reports whether err is a transient read-only

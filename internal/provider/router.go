@@ -157,38 +157,29 @@ func (r *Router) resolveChain(op Operation, rawCursor string) ([]string, string,
 	if rawCursor != "" {
 		if prefix, inner, ok := strings.Cut(rawCursor, ":"); ok {
 			cand := strings.ToLower(strings.TrimSpace(prefix))
-			if r.reg.Has(cand) {
-				if !slices.Contains(chain, cand) {
-					return nil, "", errs.Input(fmt.Sprintf("cursor belongs to provider %q, which is not enabled for %s", cand, op))
-				}
-				if inner == "" {
-					return nil, "", errs.Input("pagination cursor value after provider prefix is empty")
-				}
-				p, err := r.instance(cand)
-				if err != nil {
-					return nil, "", unwrapTypedError(err)
-				}
-				if !p.Supports(op) {
-					return nil, "", errs.Input(fmt.Sprintf("provider %q does not support %s", cand, op))
-				}
-				return []string{cand}, inner, nil
+			if !r.reg.Has(cand) {
+				return nil, "", errs.Input(fmt.Sprintf("unknown provider %q in pagination cursor", prefix))
 			}
+			if !slices.Contains(chain, cand) {
+				return nil, "", errs.Input(fmt.Sprintf("cursor belongs to provider %q, which is not enabled for %s", cand, op))
+			}
+			if inner == "" {
+				return nil, "", errs.Input("pagination cursor value after provider prefix is empty")
+			}
+			p, err := r.instance(cand)
+			if err != nil {
+				return nil, "", unwrapTypedError(err)
+			}
+			if !p.Supports(op) {
+				return nil, "", errs.Input(fmt.Sprintf("provider %q does not support %s", cand, op))
+			}
+			return []string{cand}, inner, nil
 		}
 		// Unprefixed cursors originate from the "x" provider whenever "x" is enabled.
 		if slices.Contains(chain, NameX) {
 			return []string{NameX}, rawCursor, nil
 		}
-		// If "x" is not in the chain (e.g. single custom provider), pin to the first capable provider.
-		for _, name := range chain {
-			p, err := r.instance(name)
-			if err != nil {
-				return nil, "", unwrapTypedError(err)
-			}
-			if p.Supports(op) {
-				return []string{name}, rawCursor, nil
-			}
-		}
-		return nil, "", errs.API(0, fmt.Sprintf("operation %q is not supported by configured public providers (%s)", op, strings.Join(chain, ", ")))
+		return nil, "", errs.Input(fmt.Sprintf("unprefixed pagination cursor belongs to provider %q, which is not enabled for %s", NameX, op))
 	}
 	return chain, "", nil
 }

@@ -26,7 +26,7 @@ public:
     Posts: [fxtwitter]
     SEARCH: ["x"]
   endpoints:
-    FxTwitter: " https://fx.example.internal "
+    FxTwitter: " https://fx.example.test "
 `
 	if err := os.WriteFile(path, []byte(yamlText), 0o600); err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ public:
 	if !slices.Equal(cfg.Public.Operations["search"], []string{"x"}) {
 		t.Fatalf("operations.search = %v", cfg.Public.Operations["search"])
 	}
-	if got := cfg.Public.Endpoints["fxtwitter"]; got != "https://fx.example.internal" {
+	if got := cfg.Public.Endpoints["fxtwitter"]; got != "https://fx.example.test" {
 		t.Fatalf("endpoints.fxtwitter = %q", got)
 	}
 }

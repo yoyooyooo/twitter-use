@@ -183,6 +183,11 @@ func (a *app) openPublic(cmd *cobra.Command) (*provider.Router, config.Config, e
 		opts = append(opts, testClientOptions...)
 	}
 	httpDoer, sleepFn, nowFn := client.ProbeOptions(opts...)
+	if httpDoer == nil {
+		if err := client.ValidateProxy(); err != nil {
+			return nil, cfg, err
+		}
+	}
 
 	if a.as != "" {
 		roster, err := accounts.LoadRoster()

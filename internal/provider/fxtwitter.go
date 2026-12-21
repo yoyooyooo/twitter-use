@@ -186,6 +186,10 @@ func (p *fxTwitterProvider) Posts(ctx context.Context, req PostsRequest) ([]mode
 				continuation = cursor
 				break
 			}
+			if len(tweets) > 0 && stop == "" {
+				stop = errs.Code(callErr)
+				continuation = cursor
+			}
 			return tweets, model.FetchStatus{Requested: count, Returned: len(tweets), Stop: stop, NextCursor: continuation}, callErr
 		}
 		if statusCode == 204 || len(data) == 0 {
@@ -321,6 +325,10 @@ func (p *fxTwitterProvider) TweetDetail(ctx context.Context, req TweetRequest) (
 				stop = "rate_limited"
 				continuation = cursor
 				break
+			}
+			if len(tweets) > 0 && stop == "" {
+				stop = errs.Code(callErr)
+				continuation = cursor
 			}
 			return tweets, model.FetchStatus{Requested: count, Returned: len(tweets), Stop: stop, NextCursor: continuation}, callErr
 		}
@@ -467,6 +475,10 @@ func (p *fxTwitterProvider) relations(ctx context.Context, edge string, req Rela
 				stop = "rate_limited"
 				continuation = cursor
 				break
+			}
+			if len(users) > 0 && stop == "" {
+				stop = errs.Code(callErr)
+				continuation = cursor
 			}
 			return users, model.FetchStatus{Requested: count, Returned: len(users), Stop: stop, NextCursor: continuation}, callErr
 		}

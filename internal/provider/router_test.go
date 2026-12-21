@@ -199,3 +199,18 @@ func TestRouterLazyBuildSkipsUnusedXBootstrapAndRejectsUnknownProviders(t *testi
 		t.Fatalf("expected unknown provider validation error, got %v", err)
 	}
 }
+
+func TestRouterRejectsUnknownCursorPrefixAndDisabledXUnprefixedCursor(t *testing.T) {
+	t.Setenv(ProvidersEnv, "fxtwitter")
+	reg := DefaultRegistry()
+	router, err := NewRouter(reg, BuildContext{Config: config.Default()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := router.Posts(context.Background(), PostsRequest{ScreenName: "ada", Count: 2, Cursor: "typo:abc"}); errs.Code(err) != "invalid_input" {
+		t.Fatalf("expected invalid_input for unknown cursor prefix, got %v", err)
+	}
+	if _, _, err := router.Posts(context.Background(), PostsRequest{ScreenName: "ada", Count: 2, Cursor: "raw_x_cursor"}); errs.Code(err) != "invalid_input" {
+		t.Fatalf("expected invalid_input for unprefixed x cursor when x is disabled, got %v", err)
+	}
+}
