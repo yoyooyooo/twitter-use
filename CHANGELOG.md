@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.9
+
+Public reads (`user`, `posts`, `tweet`, `article`, `followers`, `following`, `search`, and `likes` with a screen name) now dispatch through an extensible provider router (`internal/provider`) with per-operation capability negotiation, lazy provider initialization, and provider-namespaced pagination cursors (`<provider>:<cursor>`), keeping the CLI and `twitter mcp` command/tool surface unchanged.
+
+Built-in `fxtwitter` API v2 provider (`https://api.fxtwitter.com`, configurable via `TWITTER_FXTWITTER_URL` or `public.endpoints.fxtwitter` in `config.yaml`) automatically backs up `user`, `posts` (including `--with-replies` and `--since`/`--until` with pinned-post guard), `tweet` (`Relevance` and `Recency` conversation threads), `article` (shared DraftJS block-to-Markdown renderer), `followers`, and `following` whenever `x` has zero pooled accounts or all pooled accounts fail/rate-limit, while keeping the `primary` account strictly isolated.
+
+`TWITTER_PUBLIC_PROVIDERS` and `config.yaml` (`public.providers` and per-operation `public.operations`) configure provider order (default `x,fxtwitter`; set `fxtwitter,x` to offload timelines/profiles first and preserve pooled X quota for `search`, or `x` to disable external public sources). Explicit `--as` / `as` overrides and identity-bound commands always stay pinned to X. List `pagination` metadata now includes `provider`.
+
 ## 0.1.8
 
 `twitter mcp`'s `home` tool now accepts `tab` and `feed` as aliases for `type` (`for-you` or `following`, rejecting conflicting values with `invalid_input`) and clarifies in MCP discovery metadata that `home` serves the home feed timeline (there is no separate `feed` tool).

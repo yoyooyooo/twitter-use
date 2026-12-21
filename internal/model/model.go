@@ -81,4 +81,5 @@ type FetchStatus struct {
 	Returned   int
 	Stop       string
 	NextCursor string
+	Provider   string
 }

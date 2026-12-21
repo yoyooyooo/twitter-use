@@ -34,7 +34,7 @@ Agent 翻公开帖子时，不必消耗那个用来点赞、加书签和关注�
 curl -fsSL https://raw.githubusercontent.com/yoyooyooo/twitter-use/main/install.sh | sh
 ```
 
-固定版本用 `sh -s -- v0.1.8`。`TWITTER_INSTALL_DIR` 可以改安装目录。支持 `twitter-linux-amd64`、`twitter-linux-arm64`、`twitter-darwin-amd64`、`twitter-darwin-arm64`。
+固定版本用 `sh -s -- v0.1.9`。`TWITTER_INSTALL_DIR` 可以改安装目录。支持 `twitter-linux-amd64`、`twitter-linux-arm64`、`twitter-darwin-amd64`、`twitter-darwin-arm64`。
 
 在检出目录里用 Go 1.27.2 或更新版本编译：
 
@@ -111,7 +111,7 @@ export TWITTER_PROXY=http://proxy.example:8080
 
 ## 命令
 
-账号文件存在时，`pool` 为 true 的账号轮换处理这些公开读：`search`、`user`、`posts`、`tweet`、`article`、`followers`、`following`。`likes` 只有写了用户名才走号池。
+公开读按有序数据源链执行（默认 `x,fxtwitter`）：`search`、`user`、`posts`、`tweet`、`article`、`followers`、`following`，以及写了用户名的 `likes`。走 `x` 时，账号文件存在则在 `pool: true` 的账号间轮换；当没有可用池账号或池账号全部冷却时，`user`、`posts`、`tweet`、`article`、`followers`、`following` 会自动降级到免登录的公共 `fxtwitter` API v2，绝不借用 `primary` 主账号（`search` 与 `likes` 仍需 `x`）。
 
 这些命令固定一个账号，不轮换：`whoami`、`home`、`bookmarks`、不带用户名的 `likes`，以及 `like`、`unlike`、`bookmark`、`unbookmark`、`retweet`、`unretweet`、`follow`、`unfollow`。
 
@@ -121,11 +121,13 @@ export TWITTER_PROXY=http://proxy.example:8080
 
 列表共用 `-n` 和 `--cursor`。帖子时间线还有 `--since` 和 `--until`（`YYYY-MM-DD` 或 RFC3339）。`search` 把日期交给 X 的 `since:` / `until:`。其它时间线在本地碰到下界就停。`-n` 超过 500 会在发请求前失败。标准输出不是终端时，默认 JSON，正文不截断。
 
+`TWITTER_PUBLIC_PROVIDERS` 可覆盖公开读数据源顺序（例如设为 `fxtwitter,x` 让时间线和资料优先走公共接口、将号池配额留给 `search`，或设为 `x` 关闭外部公共数据源）。`TWITTER_FXTWITTER_URL` 可覆盖 FxTwitter API 基地址（默认 `https://api.fxtwitter.com`）。也可在 `config.yaml` 的 `public.providers`、`public.operations` 与 `public.endpoints` 中按操作精细配置。显式传入 `--as` 时固定走指定的单个 X 账号，不经过外部公共数据源。
+
 `TWITTER_ACCOUNTS_FILE` 和 `TWITTER_ACCOUNT_STATE` 只覆盖号池路径。`TWITTER_BROWSER` 指定先试哪个浏览器。`TWITTER_PROXY` 是可选代理。
 
 ## 隐私
 
-命令会访问 X，并可能从 `abs.twimg.com` 下载公开网页脚本来计算客户端事务号。算不出来就省略这个头，请求继续。返回 404 的查询号可能从公开的 [twitter-openapi](https://github.com/fa0311/twitter-openapi) 占位文件刷新。
+命令会访问 X，并可能从 `abs.twimg.com` 下载公开网页脚本来计算客户端事务号。算不出来就省略这个头，请求继续。返回 404 的查询号可能从公开的 [twitter-openapi](https://github.com/fa0311/twitter-openapi) 占位文件刷新。启用 `fxtwitter` 公共读数据源时，受支持的公开读请求可能访问 `api.fxtwitter.com`（或 `TWITTER_FXTWITTER_URL`），且绝不附带任何 X Cookie 或登录令牌；设为 `TWITTER_PUBLIC_PROVIDERS=x` 可限制为仅连接 X。
 
 本地文件：
 

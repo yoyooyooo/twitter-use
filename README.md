@@ -34,7 +34,7 @@ Download the latest static binary. The script resolves the GitHub Release, check
 curl -fsSL https://raw.githubusercontent.com/yoyooyooo/twitter-use/main/install.sh | sh
 ```
 
-Pin a release with `sh -s -- v0.1.8`. `TWITTER_INSTALL_DIR` changes the destination. Supported files are `twitter-linux-amd64`, `twitter-linux-arm64`, `twitter-darwin-amd64`, and `twitter-darwin-arm64`.
+Pin a release with `sh -s -- v0.1.9`. `TWITTER_INSTALL_DIR` changes the destination. Supported files are `twitter-linux-amd64`, `twitter-linux-arm64`, `twitter-darwin-amd64`, and `twitter-darwin-arm64`.
 
 From a checkout, with Go 1.27.2 or newer:
 
@@ -111,7 +111,7 @@ Run `twitter mcp` to expose the same read and reversible-write tools over stdio 
 
 ## Commands
 
-Public reads rotate through accounts with `pool: true` when an account file exists: `search`, `user`, `posts`, `tweet`, `article`, `followers`, `following`. `likes` uses the pool only when you pass a screen name.
+Public reads route through an ordered provider chain (`x,fxtwitter` by default): `search`, `user`, `posts`, `tweet`, `article`, `followers`, `following`, and `likes` when you pass a screen name. On `x`, they rotate through accounts with `pool: true` when an account file exists. When no pooled account is available or all pooled accounts are cooling down, `user`, `posts`, `tweet`, `article`, `followers`, and `following` fall back automatically to the public unauthenticated `fxtwitter` API v2 without using the `primary` account (`search` and `likes` require `x`).
 
 These use one selected account and do not rotate: `whoami`, `home`, `bookmarks`, `likes` with no screen name, `like`, `unlike`, `bookmark`, `unbookmark`, `retweet`, `unretweet`, `follow`, `unfollow`.
 
@@ -121,11 +121,13 @@ The account for those commands is the first of: `--as`; `TWITTER_AUTH_TOKEN` and
 
 Shared list flags are `-n` and `--cursor`. Post timelines also take `--since` and `--until` (`YYYY-MM-DD` or RFC3339). `search` sends those dates to X as `since:` and `until:`. Other timelines stop locally at the lower bound. `-n` above 500 fails before any request. When stdout is not a terminal, the default output is JSON and text is not shortened.
 
+`TWITTER_PUBLIC_PROVIDERS` overrides the public read provider order (for example, `fxtwitter,x` to offload timelines and profiles first while reserving pooled X accounts for `search`, or `x` to disable external public providers). `TWITTER_FXTWITTER_URL` overrides the FxTwitter API base URL (`https://api.fxtwitter.com`). Equivalent per-operation chains and endpoints can be set under `public.providers`, `public.operations`, and `public.endpoints` in `config.yaml`. Passing `--as` pins a single X account and bypasses external public providers.
+
 `TWITTER_ACCOUNTS_FILE` and `TWITTER_ACCOUNT_STATE` override the pool paths. `TWITTER_BROWSER` chooses which browser to try first. `TWITTER_PROXY` is an optional proxy.
 
 ## Privacy
 
-The command talks to X, and it may download public web scripts from `abs.twimg.com` to build a client transaction id. If that id cannot be built, the request still goes out without the header. Query ids that return 404 can be refreshed from the public [twitter-openapi](https://github.com/fa0311/twitter-openapi) placeholder.
+The command talks to X, and it may download public web scripts from `abs.twimg.com` to build a client transaction id. If that id cannot be built, the request still goes out without the header. Query ids that return 404 can be refreshed from the public [twitter-openapi](https://github.com/fa0311/twitter-openapi) placeholder. When `fxtwitter` is enabled in the public read provider chain, supported public reads may query `api.fxtwitter.com` (or `TWITTER_FXTWITTER_URL`) without attaching any X cookies or tokens; set `TWITTER_PUBLIC_PROVIDERS=x` to talk only to X.
 
 Local files:
 
