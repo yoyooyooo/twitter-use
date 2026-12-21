@@ -292,6 +292,7 @@ func TestFxTwitterPostsFiltersRepliesWhenWithRepliesFalseAndResolvesColdHandleVi
 				"results": [
 					{"id": "1", "text": "reply to someone", "created_at": "Sun Dec 20 13:00:00 +0000 2026", "replying_to": {"screen_name": "other", "status": "9"}, "author": {"id": "9988", "name": "Cold", "screen_name": "coldhandle"}},
 					{"id": "2", "text": "standalone post", "created_at": "Sun Dec 20 12:00:00 +0000 2026", "author": {"id": "9988", "name": "Cold", "screen_name": "coldhandle"}},
+					{"id": "25", "text": "self-thread continuation", "created_at": "Sun Dec 20 11:30:00 +0000 2026", "replying_to": {"screen_name": "ColdHandle", "status": "2"}, "author": {"id": "9988", "name": "Cold", "screen_name": "coldhandle"}},
 					{"id": "3", "text": "reposted reply", "created_at": "Sun Dec 20 11:00:00 +0000 2026", "replying_to": {"screen_name": "other", "status": "8"}, "reposted_by": {"id": "9988", "screen_name": "coldhandle"}, "author": {"id": "77", "name": "Orig", "screen_name": "orig"}}
 				],
 				"cursor": {"bottom": ""}
@@ -318,7 +319,7 @@ func TestFxTwitterPostsFiltersRepliesWhenWithRepliesFalseAndResolvesColdHandleVi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tweets) != 2 || tweets[0].ID != "2" || tweets[1].ID != "3" || st.Stop != "source_exhausted" {
+	if len(tweets) != 3 || tweets[0].ID != "2" || tweets[1].ID != "25" || tweets[2].ID != "3" || st.Stop != "source_exhausted" {
 		t.Fatalf("expected reply filtered and standalone+repost kept: tweets=%+v st=%+v", tweets, st)
 	}
 }

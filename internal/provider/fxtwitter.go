@@ -175,6 +175,9 @@ func (p *fxTwitterProvider) Posts(ctx context.Context, req PostsRequest) ([]mode
 	emptyPages := 0
 	attempts := 0
 	maxAttempts := int(math.Ceil(float64(count)/20)) + 2
+	if !req.WithReplies {
+		maxAttempts += 4
+	}
 	resolvedIDFallback := false
 
 	for len(tweets) < count && attempts < maxAttempts {
@@ -222,7 +225,20 @@ func (p *fxTwitterProvider) Posts(ctx context.Context, req PostsRequest) ([]mode
 			break
 		}
 
-		page := parseFxStatusList(data["results"])
+		rawResults, _ := data["results"].([]any)
+		page := make([]model.Tweet, 0, len(rawResults))
+		replyTargets := make([]string, 0, len(rawResults))
+		for _, rawItem := range rawResults {
+			obj, _ := rawItem.(map[string]any)
+			if t := parseFxStatus(obj, 0); t != nil {
+				page = append(page, *t)
+				rtScreen := ""
+				if rt, ok := obj["replying_to"].(map[string]any); ok && rt != nil {
+					rtScreen = strings.TrimSpace(jsonx.String(rt["screen_name"]))
+				}
+				replyTargets = append(replyTargets, rtScreen)
+			}
+		}
 		next := extractBottomCursor(data)
 
 		added := 0
@@ -236,8 +252,13 @@ func (p *fxTwitterProvider) Posts(ctx context.Context, req PostsRequest) ([]mode
 				continue
 			}
 			if !req.WithReplies && tweet.InReplyToStatusID != "" && !tweet.IsRetweet {
-				skippedWindow++
-				continue
+				// Preserve author self-threads (replying to own handle); skip replies to others.
+				rtScreen := replyTargets[idx]
+				if rtScreen == "" || !strings.EqualFold(rtScreen, tweet.Author.ScreenName) {
+					seen[tweet.ID] = struct{}{}
+					skippedWindow++
+					continue
+				}
 			}
 			keep, bound := timeutil.Admit(tweet.CreatedAt, req.Since, req.Until)
 			if bound == "since_reached" {
