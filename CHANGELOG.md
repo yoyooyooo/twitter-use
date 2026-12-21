@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.10
+
+`fxtwitter` user timeline reads (`posts`) now query FxTwitter's `with_replies=true` (`UserRepliesTimeline`) upstream endpoint consistently—filtering replies locally when `--with-replies` is not set—to avoid upstream HTTP 500 failures on FxTwitter's guest `UserTweets` path, and automatically warm cold handles via `id:<rest_id>` / v1 profile fallback on cache-miss 404/5xx responses.
+
 ## 0.1.9
 
 Public reads (`user`, `posts`, `tweet`, `article`, `followers`, `following`, `search`, and `likes` with a screen name) now dispatch through an extensible provider router (`internal/provider`) with per-operation capability negotiation, lazy provider initialization, and provider-namespaced pagination cursors (`<provider>:<cursor>`), keeping the CLI and `twitter mcp` command/tool surface unchanged.

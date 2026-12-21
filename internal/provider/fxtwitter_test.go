@@ -272,3 +272,53 @@ func TestFxTwitterConversationPreservesFocalAndAncestorsAndArticleBlocks(t *test
 		t.Fatalf("expected not_found on plain non-article tweet, got %v", err)
 	}
 }
+
+func TestFxTwitterPostsFiltersRepliesWhenWithRepliesFalseAndResolvesColdHandleViaV1Profile(t *testing.T) {
+	t.Setenv(FxTwitterEndpointEnv, "")
+	doer := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/2/profile/coldhandle/statuses":
+			return jsonResp(req, 404, `{"code":404,"results":[],"cursor":{"top":null,"bottom":null}}`), nil
+		case "/2/profile/coldhandle":
+			return jsonResp(req, 404, `{"code":404,"message":"NOT_FOUND"}`), nil
+		case "/coldhandle":
+			return jsonResp(req, 200, `{"code":200,"user":{"id":"9988","name":"Cold","screen_name":"coldhandle"}}`), nil
+		case "/2/profile/id:9988/statuses", "/2/profile/id%3A9988/statuses":
+			if req.URL.Query().Get("with_replies") != "true" {
+				t.Fatalf("expected with_replies=true upstream query, got %s", req.URL.RawQuery)
+			}
+			return jsonResp(req, 200, `{
+				"code": 200,
+				"results": [
+					{"id": "1", "text": "reply to someone", "created_at": "Sun Dec 20 13:00:00 +0000 2026", "replying_to": {"screen_name": "other", "status": "9"}, "author": {"id": "9988", "name": "Cold", "screen_name": "coldhandle"}},
+					{"id": "2", "text": "standalone post", "created_at": "Sun Dec 20 12:00:00 +0000 2026", "author": {"id": "9988", "name": "Cold", "screen_name": "coldhandle"}},
+					{"id": "3", "text": "reposted reply", "created_at": "Sun Dec 20 11:00:00 +0000 2026", "replying_to": {"screen_name": "other", "status": "8"}, "reposted_by": {"id": "9988", "screen_name": "coldhandle"}, "author": {"id": "77", "name": "Orig", "screen_name": "orig"}}
+				],
+				"cursor": {"bottom": ""}
+			}`), nil
+		default:
+			return jsonResp(req, 404, `{"code":404,"message":"NOT_FOUND"}`), nil
+		}
+	})
+
+	p, err := NewFxTwitterProvider(BuildContext{
+		Config: config.Default(),
+		HTTP:   doer,
+		Sleep:  func(time.Duration) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tweets, st, err := p.Posts(context.Background(), PostsRequest{
+		ScreenName:  "coldhandle",
+		WithReplies: false,
+		Count:       5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tweets) != 2 || tweets[0].ID != "2" || tweets[1].ID != "3" || st.Stop != "source_exhausted" {
+		t.Fatalf("expected reply filtered and standalone+repost kept: tweets=%+v st=%+v", tweets, st)
+	}
+}

@@ -22,7 +22,7 @@ import (
 )
 
 // Version is reported in MCP serverInfo.
-const Version = "0.1.9"
+const Version = "0.1.10"
 
 const mcpInstructions = "Read and act on X (Twitter) with public reads separated from the primary identity. " +
 	"Public reads (search, tweet, article, and user/posts/followers/following/likes when screen_name is set) route through the public provider chain (rotating pooled X accounts and automatically falling back to FxTwitter for user, posts, tweet, article, followers, and following when pooled accounts are unavailable or rate-limited); do not switch accounts manually. " +
