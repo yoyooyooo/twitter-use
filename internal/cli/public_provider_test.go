@@ -206,6 +206,28 @@ func TestMCPOffloadFirstModeSkipsXForPostsAndKeepsExplicitAsPinnedToX(t *testing
 	}
 }
 
+func TestInvalidProxyFailsFastBeforePublicFallback(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("TWITTER_ACCOUNTS_FILE", "")
+	t.Setenv("TWITTER_AUTH_TOKEN", "")
+	t.Setenv("TWITTER_CT0", "")
+	t.Setenv("TWITTER_PROXY", "://bad-proxy")
+
+	replies := runMCPSession(t, nil,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"user","arguments":{"screen_name":"OpenAI"}}}`,
+	)
+	res, _ := replies[0]["result"].(map[string]any)
+	if res["isError"] != true {
+		t.Fatalf("expected invalid proxy to fail fast, got %#v", res)
+	}
+	text := mcpResultText(t, replies[0])
+	if !strings.Contains(text, "invalid proxy URL in TWITTER_PROXY") {
+		t.Fatalf("unexpected error message: %s", text)
+	}
+}
+
 func mcpResultText(t *testing.T, reply map[string]any) string {
 	t.Helper()
 	res, _ := reply["result"].(map[string]any)

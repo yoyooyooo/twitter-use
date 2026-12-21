@@ -128,7 +128,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 	}
 	screenProp := map[string]any{
 		"type":        "string",
-		"description": "Account handle (with or without '@'). Omit to use the current identity; set to read via the public pool.",
+		"description": "Account handle (with or without '@'). Omit to use the current identity; set to read via public read providers.",
 	}
 	postIDProp := map[string]any{
 		"type":        "string",
@@ -313,7 +313,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 		},
 		{
 			Name:        "tweet",
-			Description: "Fetch a post, its ancestor chain, and its replies (including folded threads) using the pooled accounts.",
+			Description: "Fetch a post, its ancestor chain, and its replies via public read providers.",
 			InputSchema: objectSchema(map[string]any{
 				"id":      postIDProp,
 				"ranking": map[string]any{"type": "string", "enum": []string{"Relevance", "Recency"}, "description": "Reply ordering: Relevance (default) or Recency."},
@@ -344,7 +344,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 		},
 		{
 			Name:        "article",
-			Description: "Fetch a long-form X Article by post ID or status URL using the pooled accounts.",
+			Description: "Fetch a long-form X Article by post ID or status URL via public read providers.",
 			InputSchema: objectSchema(map[string]any{
 				"id":       postIDProp,
 				"markdown": map[string]any{"type": "boolean", "description": "Return Markdown text instead of the JSON tweet envelope."},
@@ -369,7 +369,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 		},
 		{
 			Name:        "user",
-			Description: "Fetch a user profile. Omit screen_name for the current identity; set screen_name to read via the public pool.",
+			Description: "Fetch a user profile. Omit screen_name for the current identity; set screen_name to read via public read providers.",
 			InputSchema: objectSchema(map[string]any{
 				"screen_name": screenProp,
 				"as":          asProp,
@@ -391,7 +391,7 @@ func (r *mcpRunner) tools() []mcp.Tool {
 		},
 		{
 			Name:        "posts",
-			Description: "Read posts by a user. Omit screen_name for the current identity; set screen_name to read via the public pool.",
+			Description: "Read posts by a user. Omit screen_name for the current identity; set screen_name to read via public read providers.",
 			InputSchema: objectSchema(map[string]any{
 				"screen_name":  screenProp,
 				"with_replies": map[string]any{"type": "boolean", "description": "Include replies written by this account."},
@@ -450,8 +450,8 @@ func (r *mcpRunner) tools() []mcp.Tool {
 				return r.run(ctx, as, compact, cmdArgs)
 			},
 		},
-		r.relationTool("followers", "List followers of an account. Omit screen_name for the current identity; set screen_name to read via the public pool.", screenProp, maxProp, cursorProp, asProp),
-		r.relationTool("following", "List accounts followed by an account. Omit screen_name for the current identity; set screen_name to read via the public pool.", screenProp, maxProp, cursorProp, asProp),
+		r.relationTool("followers", "List followers of an account. Omit screen_name for the current identity; set screen_name to read via public read providers.", screenProp, maxProp, cursorProp, asProp),
+		r.relationTool("following", "List accounts followed by an account. Omit screen_name for the current identity; set screen_name to read via public read providers.", screenProp, maxProp, cursorProp, asProp),
 		r.postWriteTool("like", "Like a post as the current identity.", postIDProp, asProp),
 		r.postWriteTool("unlike", "Remove a like from a post as the current identity.", postIDProp, asProp),
 		r.postWriteTool("retweet", "Repost a post as the current identity.", postIDProp, asProp),

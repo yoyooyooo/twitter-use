@@ -16,6 +16,7 @@ const NameX = "x"
 type xProvider struct {
 	openFn func() (*client.Client, error)
 	mu     sync.Mutex
+	callMu sync.Mutex
 	api    *client.Client
 }
 
@@ -51,6 +52,8 @@ func (p *xProvider) client() (*client.Client, error) {
 }
 
 func (p *xProvider) User(_ context.Context, screenName string) (model.UserProfile, error) {
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
 	api, err := p.client()
 	if err != nil {
 		return model.UserProfile{}, err
@@ -59,6 +62,8 @@ func (p *xProvider) User(_ context.Context, screenName string) (model.UserProfil
 }
 
 func (p *xProvider) Posts(_ context.Context, req PostsRequest) ([]model.Tweet, model.FetchStatus, error) {
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
 	api, err := p.client()
 	if err != nil {
 		return nil, model.FetchStatus{}, err
@@ -78,6 +83,8 @@ func (p *xProvider) Posts(_ context.Context, req PostsRequest) ([]model.Tweet, m
 }
 
 func (p *xProvider) Search(_ context.Context, req SearchRequest) ([]model.Tweet, model.FetchStatus, error) {
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
 	api, err := p.client()
 	if err != nil {
 		return nil, model.FetchStatus{}, err
@@ -88,6 +95,8 @@ func (p *xProvider) Search(_ context.Context, req SearchRequest) ([]model.Tweet,
 }
 
 func (p *xProvider) TweetDetail(_ context.Context, req TweetRequest) ([]model.Tweet, model.FetchStatus, error) {
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
 	api, err := p.client()
 	if err != nil {
 		return nil, model.FetchStatus{}, err
@@ -98,6 +107,8 @@ func (p *xProvider) TweetDetail(_ context.Context, req TweetRequest) ([]model.Tw
 }
 
 func (p *xProvider) Article(_ context.Context, id string) (model.Tweet, error) {
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
 	api, err := p.client()
 	if err != nil {
 		return model.Tweet{}, err
@@ -106,6 +117,8 @@ func (p *xProvider) Article(_ context.Context, id string) (model.Tweet, error) {
 }
 
 func (p *xProvider) Followers(_ context.Context, req RelationRequest) ([]model.UserProfile, model.FetchStatus, error) {
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
 	api, err := p.client()
 	if err != nil {
 		return nil, model.FetchStatus{}, err
@@ -119,6 +132,8 @@ func (p *xProvider) Followers(_ context.Context, req RelationRequest) ([]model.U
 }
 
 func (p *xProvider) Following(_ context.Context, req RelationRequest) ([]model.UserProfile, model.FetchStatus, error) {
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
 	api, err := p.client()
 	if err != nil {
 		return nil, model.FetchStatus{}, err
@@ -132,6 +147,8 @@ func (p *xProvider) Following(_ context.Context, req RelationRequest) ([]model.U
 }
 
 func (p *xProvider) Likes(_ context.Context, req LikesRequest) ([]model.Tweet, model.FetchStatus, error) {
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
 	api, err := p.client()
 	if err != nil {
 		return nil, model.FetchStatus{}, err

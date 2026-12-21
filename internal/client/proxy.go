@@ -14,6 +14,13 @@ import (
 
 type proxyResolver func(*url.URL) (*url.URL, error)
 
+// ValidateProxy checks TWITTER_PROXY and HTTP(S)_PROXY environment variables
+// without opening network connections.
+func ValidateProxy() error {
+	_, err := proxyFromEnvironment()
+	return err
+}
+
 // Snapshot the environment once per transport, not in a package-global cache.
 // An explicit TWITTER_PROXY, including an empty value for direct access, wins.
 func proxyFromEnvironment() (proxyResolver, error) {
