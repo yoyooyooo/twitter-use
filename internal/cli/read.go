@@ -11,6 +11,7 @@ import (
 	"github.com/yoyooyooo/twitter-use/internal/errs"
 	"github.com/yoyooyooo/twitter-use/internal/model"
 	"github.com/yoyooyooo/twitter-use/internal/output"
+	"github.com/yoyooyooo/twitter-use/internal/provider"
 	"github.com/yoyooyooo/twitter-use/internal/search"
 	"github.com/yoyooyooo/twitter-use/internal/timeutil"
 )
@@ -132,15 +133,22 @@ func bookmarksCmd(a *app) *cobra.Command {
 func userCmd(a *app) *cobra.Command {
 	return &cobra.Command{Use: "user [screen_name]", Short: "Public profile. Omit the name to use the current identity", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		screen := screenArg(args)
-		api, _, err := a.open(cmd, screen != "")
-		if err != nil {
-			return a.fail(err)
-		}
 		var profile model.UserProfile
+		var err error
 		if screen == "" {
+			var api *client.Client
+			api, _, err = a.open(cmd, false)
+			if err != nil {
+				return a.fail(err)
+			}
 			profile, err = api.Me()
 		} else {
-			profile, err = api.User(screen)
+			var router *provider.Router
+			router, _, err = a.openPublic(cmd)
+			if err != nil {
+				return a.fail(err)
+			}
+			profile, _, err = router.User(cmdContext(cmd), screen)
 		}
 		if err != nil {
 			return a.fail(err)
@@ -158,18 +166,34 @@ func postsCmd(a *app) *cobra.Command {
 	var withReplies bool
 	cmd := &cobra.Command{Use: "posts [screen_name]", Short: "Posts by a user. Omit the name to use the current identity", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		screen := screenArg(args)
-		return a.tweets(cmd, screen != "", postsLabel(screen), f.max, f.full, f.output, func(api *client.Client, count int) ([]model.Tweet, error) {
-			if err := a.applyWindow(api, f.since, f.until); err != nil {
-				return nil, err
-			}
-			id, err := a.userID(api, screen)
+		if screen == "" {
+			return a.tweets(cmd, false, postsLabel(screen), f.max, f.full, f.output, func(api *client.Client, count int) ([]model.Tweet, error) {
+				if err := a.applyWindow(api, f.since, f.until); err != nil {
+					return nil, err
+				}
+				id, err := a.userID(api, "")
+				if err != nil {
+					return nil, err
+				}
+				if withReplies {
+					return api.UserTweetsAndReplies(id, count, f.cursor)
+				}
+				return api.UserTweets(id, count, f.cursor)
+			})
+		}
+		return a.publicTweets(cmd, postsLabel(screen), f.max, f.full, f.output, func(router *provider.Router, count int) ([]model.Tweet, model.FetchStatus, error) {
+			lower, upper, err := a.window(f.since, f.until)
 			if err != nil {
-				return nil, err
+				return nil, model.FetchStatus{}, errs.Input(err.Error())
 			}
-			if withReplies {
-				return api.UserTweetsAndReplies(id, count, f.cursor)
-			}
-			return api.UserTweets(id, count, f.cursor)
+			return router.Posts(cmdContext(cmd), provider.PostsRequest{
+				ScreenName:  screen,
+				WithReplies: withReplies,
+				Count:       count,
+				Cursor:      f.cursor,
+				Since:       lower,
+				Until:       upper,
+			})
 		})
 	}}
 	addPageFlags(cmd, &f, true)
@@ -201,8 +225,13 @@ func searchCmd(a *app) *cobra.Command {
 		if query == "" {
 			return a.fail(errs.Input("Provide a query or at least one advanced filter"))
 		}
-		return a.tweets(cmd, true, query, max, full, outputFile, func(api *client.Client, count int) ([]model.Tweet, error) {
-			return api.Search(query, count, product, cursor)
+		return a.publicTweets(cmd, query, max, full, outputFile, func(router *provider.Router, count int) ([]model.Tweet, model.FetchStatus, error) {
+			return router.Search(cmdContext(cmd), provider.SearchRequest{
+				Query:   query,
+				Product: product,
+				Count:   count,
+				Cursor:  cursor,
+			})
 		})
 	}}
 	cmd.Flags().StringVarP(&product, "product", "t", "Top", "Top, Latest, Photos, or Videos")
@@ -226,15 +255,30 @@ func likesCmd(a *app) *cobra.Command {
 	var f pageFlags
 	cmd := &cobra.Command{Use: "likes [screen_name]", Short: "Likes. Omit the name to use the current identity; a name uses the pool", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		screen := screenArg(args)
-		return a.tweets(cmd, screen != "", "likes", f.max, f.full, f.output, func(api *client.Client, count int) ([]model.Tweet, error) {
-			if err := a.applyWindow(api, f.since, f.until); err != nil {
-				return nil, err
-			}
-			id, err := a.userID(api, screen)
+		if screen == "" {
+			return a.tweets(cmd, false, "likes", f.max, f.full, f.output, func(api *client.Client, count int) ([]model.Tweet, error) {
+				if err := a.applyWindow(api, f.since, f.until); err != nil {
+					return nil, err
+				}
+				id, err := a.userID(api, "")
+				if err != nil {
+					return nil, err
+				}
+				return api.Likes(id, count, f.cursor)
+			})
+		}
+		return a.publicTweets(cmd, "likes", f.max, f.full, f.output, func(router *provider.Router, count int) ([]model.Tweet, model.FetchStatus, error) {
+			lower, upper, err := a.window(f.since, f.until)
 			if err != nil {
-				return nil, err
+				return nil, model.FetchStatus{}, errs.Input(err.Error())
 			}
-			return api.Likes(id, count, f.cursor)
+			return router.Likes(cmdContext(cmd), provider.LikesRequest{
+				ScreenName: screen,
+				Count:      count,
+				Cursor:     f.cursor,
+				Since:      lower,
+				Until:      upper,
+			})
 		})
 	}}
 	addPageFlags(cmd, &f, true)
@@ -249,7 +293,10 @@ func tweetCmd(a *app) *cobra.Command {
 		if err != nil {
 			return a.fail(err)
 		}
-		api, cfg, err := a.open(cmd, true)
+		if ranking != "Relevance" && ranking != "Recency" {
+			return a.fail(errs.Input(fmt.Sprintf("--ranking must be Relevance or Recency, got %s", ranking)))
+		}
+		router, cfg, err := a.openPublic(cmd)
 		if err != nil {
 			return a.fail(err)
 		}
@@ -257,14 +304,22 @@ func tweetCmd(a *app) *cobra.Command {
 		if err != nil {
 			return a.fail(err)
 		}
-		if err := a.applyWindow(api, f.since, f.until); err != nil {
-			return a.fail(err)
+		lower, upper, err := a.window(f.since, f.until)
+		if err != nil {
+			return a.fail(errs.Input(err.Error()))
 		}
-		tweets, err := api.TweetDetail(id, count, ranking, f.cursor)
+		tweets, status, err := router.TweetDetail(cmdContext(cmd), provider.TweetRequest{
+			ID:      id,
+			Count:   count,
+			Ranking: ranking,
+			Cursor:  f.cursor,
+			Since:   lower,
+			Until:   upper,
+		})
 		if err != nil && len(tweets) == 0 {
 			return a.fail(err)
 		}
-		return a.thread(api, tweets, id, ranking, f.full)
+		return a.threadStatus(status, tweets, id, ranking, f.full)
 	}}
 	addPageFlags(cmd, &f, true)
 	cmd.Flags().StringVar(&ranking, "ranking", "Relevance", "Relevance or Recency")
@@ -282,11 +337,11 @@ func articleCmd(a *app) *cobra.Command {
 		if err != nil {
 			return a.fail(err)
 		}
-		api, _, err := a.open(cmd, true)
+		router, _, err := a.openPublic(cmd)
 		if err != nil {
 			return a.fail(err)
 		}
-		tweet, err := api.Article(id)
+		tweet, _, err := router.Article(cmdContext(cmd), id)
 		if err != nil {
 			return a.fail(err)
 		}
@@ -332,29 +387,51 @@ func usersCmd(a *app, name string, followers bool) *cobra.Command {
 	var cursor string
 	cmd := &cobra.Command{Use: name + " [screen_name]", Short: "Accounts related to a user. Omit the name to use the current identity", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		screen := screenArg(args)
-		api, cfg, err := a.open(cmd, screen != "")
-		if err != nil {
-			return a.fail(err)
-		}
-		count, err := fetchCount(max, cfg)
-		if err != nil {
-			return a.fail(err)
-		}
-		id, err := a.userID(api, screen)
-		if err != nil {
-			return a.fail(err)
-		}
 		var users []model.UserProfile
-		if followers {
-			users, err = api.Followers(id, count, cursor)
+		var status model.FetchStatus
+		if screen == "" {
+			api, cfg, err := a.open(cmd, false)
+			if err != nil {
+				return a.fail(err)
+			}
+			count, err := fetchCount(max, cfg)
+			if err != nil {
+				return a.fail(err)
+			}
+			id, err := a.userID(api, "")
+			if err != nil {
+				return a.fail(err)
+			}
+			if followers {
+				users, err = api.Followers(id, count, cursor)
+			} else {
+				users, err = api.Following(id, count, cursor)
+			}
+			if err != nil && len(users) == 0 {
+				return a.fail(err)
+			}
+			status = api.FetchStatus()
 		} else {
-			users, err = api.Following(id, count, cursor)
-		}
-		if err != nil && len(users) == 0 {
-			return a.fail(err)
+			router, cfg, err := a.openPublic(cmd)
+			if err != nil {
+				return a.fail(err)
+			}
+			count, err := fetchCount(max, cfg)
+			if err != nil {
+				return a.fail(err)
+			}
+			req := provider.RelationRequest{ScreenName: screen, Count: count, Cursor: cursor}
+			if followers {
+				users, status, err = router.Followers(cmdContext(cmd), req)
+			} else {
+				users, status, err = router.Following(cmdContext(cmd), req)
+			}
+			if err != nil && len(users) == 0 {
+				return a.fail(err)
+			}
 		}
 		payload := output.Success(output.Users(users))
-		payload["pagination"] = pagination(api, false)
+		payload["pagination"] = paginationStatus(status, false)
 		if err := a.emit(payload); err == nil {
 			return nil
 		}
@@ -383,10 +460,14 @@ func (a *app) userID(api *client.Client, screen string) (string, error) {
 }
 
 func (a *app) thread(api *client.Client, tweets []model.Tweet, id, ranking string, full bool) error {
+	return a.threadStatus(api.FetchStatus(), tweets, id, ranking, full)
+}
+
+func (a *app) threadStatus(status model.FetchStatus, tweets []model.Tweet, id, ranking string, full bool) error {
 	if len(tweets) == 0 {
 		return a.fail(errs.NotFound("No post \"" + id + "\""))
 	}
-	notice := pagination(api, false)
+	notice := paginationStatus(status, false)
 	notice["ranking"] = ranking
 	focal, ancestors, replies := model.SplitThread(tweets, id)
 	for _, tweet := range tweets {

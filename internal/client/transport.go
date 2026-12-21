@@ -26,6 +26,12 @@ type Doer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
+// NewTransport builds a proxy-aware HTTP transport with the default 30s timeout.
+func NewTransport() (Doer, error) { return newTransport() }
+
+// ReadBody reads and closes an HTTP response body up to the 20 MiB safety ceiling.
+func ReadBody(resp *http.Response) ([]byte, error) { return readBody(resp) }
+
 func newTransport() (Doer, error) { return buildTransport(30) }
 
 func newBootstrap() (Doer, error) { return buildTransport(8) }

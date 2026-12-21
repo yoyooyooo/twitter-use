@@ -22,10 +22,10 @@ import (
 )
 
 // Version is reported in MCP serverInfo.
-const Version = "0.1.8"
+const Version = "0.1.9"
 
 const mcpInstructions = "Read and act on X (Twitter) with public reads separated from the primary identity. " +
-	"Public reads (search, tweet, article, and user/posts/followers/following/likes when screen_name is set) rotate pooled accounts automatically; do not switch accounts manually. " +
+	"Public reads (search, tweet, article, and user/posts/followers/following/likes when screen_name is set) route through the public provider chain (rotating pooled X accounts and automatically falling back to FxTwitter for user, posts, tweet, article, followers, and following when pooled accounts are unavailable or rate-limited); do not switch accounts manually. " +
 	"Identity operations (whoami, home [the home feed timeline: 'for-you' or 'following' via type/tab/feed; there is no separate 'feed' tool], bookmarks, bookmark_folders, user/posts/followers/following/likes without screen_name, and reversible writes like/unlike/bookmark/unbookmark/retweet/unretweet/follow/unfollow) stay on the primary account; omit 'as' for normal use and pass 'as' only to pin a specific alias or 12-hex label for one call. " +
 	"Pagination uses max (1..500, default 50) and cursor (from pagination.nextCursor). There are no tools to post, reply, quote, or delete."
 

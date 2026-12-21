@@ -87,8 +87,8 @@ func TestMCPToolSurfaceAndSkill(t *testing.T) {
 
 	initRes, _ := replies[0]["result"].(map[string]any)
 	serverInfo, _ := initRes["serverInfo"].(map[string]any)
-	if gotVer, _ := serverInfo["version"].(string); gotVer != "0.1.8" {
-		t.Fatalf("serverInfo.version = %q, want 0.1.8", gotVer)
+	if gotVer, _ := serverInfo["version"].(string); gotVer != "0.1.9" {
+		t.Fatalf("serverInfo.version = %q, want 0.1.9", gotVer)
 	}
 	instructions, _ := initRes["instructions"].(string)
 	if !strings.Contains(instructions, "no separate 'feed' tool") || !strings.Contains(instructions, "type/tab/feed") {

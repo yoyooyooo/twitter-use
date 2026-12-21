@@ -23,11 +23,13 @@ The identity is the first match:
 
 ## Public reads use the pool
 
-`search`, `tweet`, `article`, and `user`, `posts`, `followers`, `following`, and `likes` with a screen name rotate only accounts marked `pool: true`. The primary account stays out of that rotation unless its own `pool` field is true. One pooled account is a valid pool. Do not change accounts yourself to dodge a limit. The pool switches only after HTTP 429, JSON code 88, or an auth failure, then retries the same page.
+`search`, `tweet`, `article`, and `user`, `posts`, `followers`, `following`, and `likes` with a screen name route through the public read provider chain (`x,fxtwitter` by default). On `x`, they rotate only accounts marked `pool: true`; the primary account stays out of that rotation unless its own `pool` field is true. One pooled account is a valid pool. Do not change accounts yourself to dodge a limit. The pool switches after HTTP 429, JSON code 88, an operation gate, or an auth failure, then retries the same page.
+
+When no pooled account is usable (including `0` pooled accounts or all pooled accounts cooling down), `user`, `posts`, `tweet`, `article`, `followers`, and `following` automatically fall back to the unauthenticated `fxtwitter` API v2 provider without touching the primary account. `search` and `likes` with a screen name require `x`. Set `TWITTER_PUBLIC_PROVIDERS=fxtwitter,x` (or `public.providers` / `public.operations` in `config.yaml`) to prefer `fxtwitter` first and save pooled X quota for `search`, or `TWITTER_PUBLIC_PROVIDERS=x` to disable external public sources. Passing `--as` pins that single X account and disables provider failover.
 
 ## Pages
 
-`-n` is the maximum number of items. The default is 50. A value above 500 fails before a request. `--cursor` resumes from `pagination.nextCursor`. Lists always include `pagination.stop` and `pagination.nextCursor`. `since_reached` means the local `--since` bound, not that X ran out of posts.
+`-n` is the maximum number of items. The default is 50. A value above 500 fails before a request. `--cursor` resumes from `pagination.nextCursor` (which may carry a provider prefix such as `fxtwitter:...`; pass it back verbatim). Lists always include `pagination.stop` and `pagination.nextCursor`, plus `pagination.provider` for public reads. `since_reached` means the local `--since` bound, not that X ran out of posts.
 
 `--since` and `--until` take `YYYY-MM-DD` or RFC3339. `search` sends dates to X. Other timelines apply the lower bound locally.
 

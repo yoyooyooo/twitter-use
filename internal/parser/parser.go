@@ -260,6 +260,13 @@ func size(item map[string]any) (*int, *int) {
 
 func articleOf(tweet map[string]any) (*string, *string) {
 	article, _ := jsonx.Get(tweet, "article", "article_results", "result").(map[string]any)
+	return ArticleContent(article)
+}
+
+// ArticleContent renders an X long-form article payload (either X GraphQL's
+// content_state shape or normalized public API content blocks) into title and
+// Markdown body text.
+func ArticleContent(article map[string]any) (*string, *string) {
 	if article == nil {
 		return nil, nil
 	}
@@ -268,6 +275,9 @@ func articleOf(tweet map[string]any) (*string, *string) {
 		title = &raw
 	}
 	content, _ := article["content_state"].(map[string]any)
+	if content == nil {
+		content, _ = article["content"].(map[string]any)
+	}
 	blocks, _ := content["blocks"].([]any)
 	if len(blocks) == 0 {
 		return title, nil

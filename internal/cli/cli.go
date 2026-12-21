@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/yoyooyooo/twitter-use/internal/errs"
 	"github.com/yoyooyooo/twitter-use/internal/model"
 	"github.com/yoyooyooo/twitter-use/internal/output"
+	"github.com/yoyooyooo/twitter-use/internal/provider"
 	"github.com/yoyooyooo/twitter-use/internal/timeutil"
 )
 
@@ -33,6 +35,9 @@ func Execute() int {
 
 // testClientOptions injects transport/clock hooks during package cli unit tests.
 var testClientOptions []client.Option
+
+// testProviderRegistry overrides DefaultRegistry in package cli unit tests.
+var testProviderRegistry *provider.Registry
 
 type app struct {
 	json       bool
@@ -154,6 +159,106 @@ func (a *app) open(cmd *cobra.Command, usePool bool) (*client.Client, config.Con
 	return api, cfg, err
 }
 
+func (a *app) openPublic(cmd *cobra.Command) (*provider.Router, config.Config, error) {
+	cfg := config.Load(a.configPath)
+	if cmd != nil && cmd.Flags().Lookup("max") != nil {
+		max, err := cmd.Flags().GetInt("max")
+		if err != nil {
+			return nil, cfg, err
+		}
+		if _, err := fetchCount(max, cfg); err != nil {
+			return nil, cfg, err
+		}
+	}
+	rate := client.Rate{
+		RequestDelay:   time.Duration(cfg.RateLimit.RequestDelay * float64(time.Second)),
+		MaxRetries:     cfg.RateLimit.MaxRetries,
+		RetryBaseDelay: time.Duration(cfg.RateLimit.RetryBaseDelay * float64(time.Second)),
+	}
+	var opts []client.Option
+	if cmd != nil && cmd.Context() != nil {
+		opts = append(opts, client.WithContext(cmd.Context()))
+	}
+	if len(testClientOptions) > 0 {
+		opts = append(opts, testClientOptions...)
+	}
+	httpDoer, sleepFn, nowFn := client.ProbeOptions(opts...)
+
+	if a.as != "" {
+		roster, err := accounts.LoadRoster()
+		if err != nil {
+			return nil, cfg, err
+		}
+		account, err := roster.Resolve(a.as)
+		if err != nil {
+			return nil, cfg, err
+		}
+		log.Printf("Using requested account %s", accountName(account))
+		router, err := provider.NewRouter(testProviderRegistry, provider.BuildContext{
+			Config:      cfg,
+			PinnedChain: []string{provider.NameX},
+			HTTP:        httpDoer,
+			Sleep:       sleepFn,
+			Now:         nowFn,
+			UserAgent:   "twitter-use/" + Version,
+			OpenX: func() (*client.Client, error) {
+				api, newErr := client.New(credentials(account), nil, rate, opts...)
+				if newErr != nil {
+					return nil, provider.Fatal(newErr)
+				}
+				return api, nil
+			},
+		})
+		return router, cfg, err
+	}
+
+	var roster *accounts.Roster
+	if accounts.Configured() {
+		var err error
+		roster, err = accounts.LoadRoster()
+		if err != nil {
+			return nil, cfg, err
+		}
+	}
+	router, err := provider.NewRouter(testProviderRegistry, provider.BuildContext{
+		Config:    cfg,
+		HTTP:      httpDoer,
+		Sleep:     sleepFn,
+		Now:       nowFn,
+		UserAgent: "twitter-use/" + Version,
+		OpenX: func() (*client.Client, error) {
+			if roster != nil {
+				pool, poolErr := roster.Pool()
+				if poolErr != nil {
+					return nil, poolErr
+				}
+				api, newErr := client.New(credentials(pool.Accounts[0]), pool, rate, opts...)
+				if newErr != nil {
+					return nil, provider.Fatal(newErr)
+				}
+				return api, nil
+			}
+			session, idErr := a.identity(rate)
+			if idErr != nil {
+				return nil, idErr
+			}
+			api, newErr := client.New(session.Credentials(), nil, rate, opts...)
+			if newErr != nil {
+				return nil, provider.Fatal(newErr)
+			}
+			return api, nil
+		},
+	})
+	return router, cfg, err
+}
+
+func cmdContext(cmd *cobra.Command) context.Context {
+	if cmd != nil && cmd.Context() != nil {
+		return cmd.Context()
+	}
+	return context.Background()
+}
+
 func credentials(account accounts.Account) client.Credentials {
 	return client.Credentials{AuthToken: account.AuthToken, CT0: account.CT0}
 }
@@ -265,6 +370,33 @@ func (a *app) tweets(cmd *cobra.Command, usePool bool, label string, max int, fu
 	if err != nil && len(tweets) == 0 {
 		return a.fail(err)
 	}
+	return a.emitTweetList(api.FetchStatus(), label, tweets, full, outputFile, err)
+}
+
+func (a *app) publicTweets(
+	cmd *cobra.Command,
+	label string,
+	max int,
+	full bool,
+	outputFile string,
+	fetch func(*provider.Router, int) ([]model.Tweet, model.FetchStatus, error),
+) error {
+	router, cfg, err := a.openPublic(cmd)
+	if err != nil {
+		return a.fail(err)
+	}
+	count, err := fetchCount(max, cfg)
+	if err != nil {
+		return a.fail(err)
+	}
+	tweets, status, err := fetch(router, count)
+	if err != nil && len(tweets) == 0 {
+		return a.fail(err)
+	}
+	return a.emitTweetList(status, label, tweets, full, outputFile, err)
+}
+
+func (a *app) emitTweetList(status model.FetchStatus, label string, tweets []model.Tweet, full bool, outputFile string, err error) error {
 	if outputFile != "" {
 		if err := writeJSON(outputFile, output.Tweets(tweets)); err != nil {
 			return a.fail(err)
@@ -276,12 +408,12 @@ func (a *app) tweets(cmd *cobra.Command, usePool bool, label string, max int, fu
 		return nil
 	}
 	payload := output.Success(output.Tweets(tweets))
-	payload["pagination"] = pagination(api, false)
+	payload["pagination"] = paginationStatus(status, false)
 	if err := a.emit(payload); err == nil {
 		return nil
 	}
 	printTweets(a.out, label, tweets, full)
-	if notice := pagination(api, true); notice != nil {
+	if notice := paginationStatus(status, true); notice != nil {
 		if msg, ok := notice["message"].(string); ok && msg != "" {
 			fmt.Fprintln(a.err, msg)
 		}
@@ -309,13 +441,19 @@ func fetchCount(max int, cfg config.Config) (int, error) {
 }
 
 func pagination(api *client.Client, withMessage bool) map[string]any {
-	status := api.FetchStatus()
+	return paginationStatus(api.FetchStatus(), withMessage)
+}
+
+func paginationStatus(status model.FetchStatus, withMessage bool) map[string]any {
 	if status.Stop == "" {
 		status.Stop = "complete"
 	}
 	notice := map[string]any{
 		"requested": status.Requested, "returned": status.Returned,
 		"stop": status.Stop, "nextCursor": status.NextCursor,
+	}
+	if status.Provider != "" {
+		notice["provider"] = status.Provider
 	}
 	if status.Stop != "complete" && status.Stop != "max_count" && status.Stop != "since_reached" {
 		notice["truncated"] = true

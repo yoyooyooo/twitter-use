@@ -116,6 +116,24 @@ func WithSleep(fn func(time.Duration)) Option {
 // WithoutTransaction skips homepage transaction-id setup.
 func WithoutTransaction() Option { return func(c *Client) { c.tx = false } }
 
+// ProbeOptions extracts transport, delay, and clock overrides configured by
+// Option values without opening a network transport or fetching homepage scripts.
+func ProbeOptions(opts ...Option) (Doer, func(time.Duration), func() time.Time) {
+	probe := &Client{sleep: time.Sleep, now: time.Now}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(probe)
+		}
+	}
+	return probe.http, probe.sleep, probe.now
+}
+
+// IsTransientTransportError reports whether err is a transient read-only
+// connection drop eligible for a single retry when ctx is still active.
+func IsTransientTransportError(err error, ctx context.Context) bool {
+	return isTransientTransportError(err, ctx)
+}
+
 // New builds a client. A nil pool means the single login in creds.
 func New(creds Credentials, pool *accounts.Pool, rate Rate, opts ...Option) (*Client, error) {
 	c := &Client{
